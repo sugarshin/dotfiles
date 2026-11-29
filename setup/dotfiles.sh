@@ -96,6 +96,9 @@ add_symlink "config/cmux" "${HOME}/.config/cmux"
 # with a temp-file + rename.
 add_symlink "config/ghostty" "${HOME}/.config/ghostty"
 add_symlink "config/atuin/config.toml" "${HOME}/.config/atuin/config.toml"
+# File symlink, not the directory: Hammerspoon 2's first-run onboarding copies
+# bundle.js and package.json next to init.js, and those don't belong in this repo.
+add_symlink "config/hammerspoon2/init.js" "${HOME}/.config/Hammerspoon2/init.js"
 
 # claude/skills (per-directory symlinks)
 if [ -d "${DOTFILES}/claude/skills" ]; then

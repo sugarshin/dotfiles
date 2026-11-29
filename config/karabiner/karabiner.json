@@ -13,6 +13,19 @@
             "complex_modifications": {
                 "rules": [
                     {
+                        "description": "Option+Space to F19 (Hammerspoon 2 launcher; macOS refuses Option-only global hotkeys)",
+                        "manipulators": [
+                            {
+                                "type": "basic",
+                                "from": {
+                                    "key_code": "spacebar",
+                                    "modifiers": { "mandatory": ["option"] }
+                                },
+                                "to": [{ "key_code": "f19" }]
+                            }
+                        ]
+                    },
+                    {
                         "description": "Ctrl+H/J/K/L to Arrow Keys (except terminal apps)",
                         "manipulators": [
                             {

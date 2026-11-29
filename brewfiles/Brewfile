@@ -5,6 +5,7 @@ tap "dlvhdr/formulae"
 tap "entireio/tap"
 tap "getsentry/tools"
 tap "go-task/tap"
+tap "hammerspoon/tap"
 tap "hashicorp/tap"
 tap "homebrew/services"
 tap "manaflow-ai/cmux"
@@ -188,6 +189,8 @@ cask "gcloud-cli"
 cask "ghostty"
 # Web browser
 cask "google-chrome"
+# Desktop automation, scripted in JavaScript
+cask "hammerspoon2"
 # iOS Sideloading Companion
 cask "iloader"
 # Keyboard customiser
@@ -206,8 +209,6 @@ cask "notion"
 cask "notunes"
 # NAS management application
 cask "qfinder-pro"
-# Control your tools with a few keystrokes
-cask "raycast"
 # Standalone app for debugging React Native apps
 cask "react-native-debugger"
 # Web browser
