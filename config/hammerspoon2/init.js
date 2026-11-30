@@ -213,6 +213,8 @@ const COMMANDS = [
     ["last-third", "Last Third", "rectangle.trailingthird.inset.filled", [2 / 3, 0, 1 / 3, 1]],
     ["first-two-thirds", "First Two Thirds", "rectangle.leadinghalf.inset.filled", [0, 0, 2 / 3, 1]],
     ["last-two-thirds", "Last Two Thirds", "rectangle.trailinghalf.inset.filled", [1 / 3, 0, 2 / 3, 1]],
+    // First Two Thirds followed by Center, in one step.
+    ["center-two-thirds", "Center Two Thirds", "rectangle.split.3x1.fill", [1 / 6, 0, 2 / 3, 1]],
     ["top-left-quarter", "Top Left Quarter", "rectangle.inset.topleft.filled", [0, 0, 0.5, 0.5]],
     ["top-right-quarter", "Top Right Quarter", "rectangle.inset.topright.filled", [0.5, 0, 0.5, 0.5]],
     ["bottom-left-quarter", "Bottom Left Quarter", "rectangle.inset.bottomleft.filled", [0, 0.5, 0.5, 0.5]],
