@@ -217,6 +217,4 @@ cask "safari-technology-preview"
 cask "thebrowsercompany-dia"
 # Rust-based terminal
 cask "warp"
-# Video communication and virtual meeting platform
-cask "zoom"
 go "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
