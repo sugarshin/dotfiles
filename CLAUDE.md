@@ -55,9 +55,11 @@ Steps 1–2 and steps 3–4 behave differently, which matters whenever you chang
 
 ## Claude Code config lives here
 
-`claude/CLAUDE.md`, `claude/settings.json`, and `claude/keybindings.json` are symlinked into `~/.claude/` and drive the user's global Claude Code setup.
+`claude/CLAUDE.md` and `claude/keybindings.json` are symlinked into `~/.claude/` and drive the user's global Claude Code setup.
 
-**IMPORTANT: when asked to change Claude Code behavior globally, edit the files under `claude/` here — never through `~/.claude/`.** They are the same inode, so edits here take effect immediately; edits made via the `~/.claude/` path land in this repo unnoticed and surface later as unexplained `git status` churn.
+**IMPORTANT: this repo is public, so `settings.json` does not live here.** `~/.claude/settings.json` links to `~/dotfiles-private/claude/settings.json`; Claude Code writes work-specific details into it (e.g. `/auto-mode-setup`). Edit it there and never copy it back.
+
+**IMPORTANT: when asked to change Claude Code behavior globally, edit the files under `claude/` here (or in `~/dotfiles-private` for `settings.json`) — never through `~/.claude/`.** They are the same inode, so edits here take effect immediately; edits made via the `~/.claude/` path land in this repo unnoticed and surface later as unexplained `git status` churn.
 
 `~/.claude/CLAUDE.md` pulls in `~/.claude/CLAUDE.local.md` via an `@` include. That file is machine-specific and deliberately not in this repo.
 
