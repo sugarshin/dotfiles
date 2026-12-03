@@ -42,6 +42,7 @@ usage() {
 usage: wtpr-review [options] [<pr-number|pr-url> ...]
 
 Without PR arguments, targets open PRs that request your review in the current repo.
+Bot-authored PRs are skipped there; pass their number explicitly to review one.
 
 options:
   -C, --repo-path <dir>   repo working tree to operate from (default: cwd)
@@ -136,7 +137,7 @@ else
   # $LIMIT workspaces have actually been created.
   page=$((LIMIT * 4 + 10)); [[ $page -gt 100 ]] && page=100
   rows=$(gh api -X GET search/issues -f q="$q" -f sort="$SORT" -f order="$ORDER" \
-           -F per_page="$page" --jq '.items[] | [.number, .title] | @tsv') \
+           -F per_page="$page" --jq '.items[] | select(.user.type != "Bot") | [.number, .title] | @tsv') \
     || die "PR search failed"
   SPAWN_LIMIT=$LIMIT
 fi

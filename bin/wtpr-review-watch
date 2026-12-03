@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+#
+# wtpr-review-watch — poll GitHub for PRs that request your review and react once
+# per request:
+#   - authored by a human: run `wtpr-review <n>` (worktree + cmux workspace)
+#   - authored by a bot:   only notify
+#
+# Run it inside a cmux workspace and leave it running. cmux rejects connections
+# from processes it did not start, so launchd / cron cannot do this job.
+#
+# Handled requests are remembered by the ID of the review-request event, so a
+# re-request triggers again while a still-pending request does not.
+#
+# Usage:
+#   wtpr-review-watch                 # watch the current repo, every 3 minutes
+#   wtpr-review-watch --dry-run       # one pass: print what would happen
+#   wtpr-review-watch --test-notify   # send one test notification and exit
+#
+set -euo pipefail
+
+PROG=${0##*/}
+REPO_PATH=""
+INTERVAL=180
+LIMIT=3
+MODE="loop"   # loop | once | dry-run | test-notify
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/wtpr-review-watch"
+STATE=""
+LOCK=""
+FAILED=" "    # event IDs whose launch failed in this process (notify only once)
+FETCH_OK=1
+
+usage() {
+  cat <<'USAGE'
+usage: wtpr-review-watch [options]
+
+options:
+  -C, --repo-path <dir>   repo working tree to watch (default: cwd)
+  -i, --interval <sec>    seconds between checks (default: 180)
+  -n, --limit <n>         max reviews to start per check; the rest wait (default: 3)
+      --once              check once and exit
+      --dry-run           check once, print what would happen, change nothing
+      --test-notify       send one test notification and exit
+  -h, --help              this help
+
+Handled requests are recorded in ~/.local/state/wtpr-review-watch/.
+Delete a line there to have that request picked up again.
+USAGE
+}
+
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
+log() { printf '%s  %s\n' "$(date '+%m/%d %H:%M')" "$*"; }
+
+# macOS ships no `timeout`; a hung request must not stall the watcher silently.
+with_timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+
+# notify <title> <message> <url> — banner (click opens the PR) + an entry in
+# cmux's notification list, which survives a missed banner. Without permission
+# for terminal-notifier, cmux shows the banner instead (click opens cmux).
+# terminal-notifier parses a message that starts with '[' as a plist, so callers
+# must not start <message> with a PR title ("[tag] ...").
+notify() {
+  local cmux_banner="false"
+  if ! with_timeout 15 terminal-notifier -title "$1" -message "$2" -open "$3" \
+    -group "wtpr-review-watch:$3" </dev/null >/dev/null 2>&1; then
+    cmux_banner="true"
+  fi
+  with_timeout 15 cmux notify --title "$1" --body "$2 — $3" --desktop "$cmux_banner" \
+    </dev/null >/dev/null 2>&1 || log "warning: notification failed: $1"
+}
+
+# One row per PR (event-id falls back to pr-<n> if none is found): event-id, number, author type, author, url, title.
+fetch_requests() {
+  # shellcheck disable=SC2016  # $q is a GraphQL variable
+  with_timeout 60 gh api graphql \
+    -f q="is:pr is:open draft:false user-review-requested:@me repo:$REPO sort:created-asc" \
+    -f query='
+      query($q: String!) {
+        search(query: $q, type: ISSUE, first: 50) {
+          nodes { ... on PullRequest {
+            number title url
+            author { __typename login }
+            timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+              nodes { ... on ReviewRequestedEvent {
+                id requestedReviewer { ... on User { login } }
+              } }
+            }
+          } }
+        }
+      }' </dev/null \
+    | jq -r --arg me "$ME" '
+        .data.search.nodes[] | select(.number) | .number as $n
+        | ([.timelineItems.nodes[] | select(.requestedReviewer.login? == $me) | .id]
+           | last // "pr-\($n)") as $event
+        | [$event, .number, (.author.__typename // "User"),
+           (.author.login // "ghost"), .url, .title]
+        | @tsv'
+}
+
+is_handled() { cut -f1 "$STATE" 2>/dev/null | grep -qxF -- "$1"; }
+was_seen_before() { cut -f2 "$STATE" 2>/dev/null | grep -qxF -- "$1"; }
+# An unrecorded request would be started again at every check, so stop instead.
+record() {
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >>"$STATE" \
+    || die "cannot write $STATE"
+}
+has_workspace() {
+  CMUX_QUIET=1 with_timeout 15 cmux workspace list 2>/dev/null </dev/null \
+    | grep -F "PR #$1 " >/dev/null
+}
+
+check_once() {
+  local rows event n type author url title out started=0
+  if ! rows=$(fetch_requests); then
+    # Say so once per outage instead of every interval.
+    if [[ $FETCH_OK -eq 1 ]]; then log "warning: GitHub check failed — will keep retrying"; fi
+    FETCH_OK=0
+    return 1
+  fi
+  if [[ $FETCH_OK -eq 0 ]]; then log "GitHub check recovered"; fi
+  FETCH_OK=1
+
+  # fd 3: wtpr-review and its hooks must not swallow the remaining rows.
+  while IFS=$'\t' read -r -u 3 event n type author url title; do
+    [[ -n "$event" ]] || continue
+    if is_handled "$event"; then
+      if [[ "$MODE" == "dry-run" ]]; then log "#$n: already handled — $title"; fi
+      continue
+    fi
+
+    if [[ "$type" == "Bot" ]]; then
+      log "#$n: bot ($author) → notify only — $title"
+      [[ "$MODE" == "dry-run" ]] && continue
+      notify "🤖 bot からレビュー依頼 #$n" "$author: $title" "$url"
+      record "$event" "$n" "notified"
+      continue
+    fi
+
+    # First request we see, yet its workspace is open: started by hand already.
+    if ! was_seen_before "$n" && has_workspace "$n"; then
+      log "#$n: workspace already open → skip — $title"
+      [[ "$MODE" == "dry-run" ]] && continue
+      notify "レビュー依頼 #$n (workspace は既にあります)" "$author: $title" "$url"
+      record "$event" "$n" "already-open"
+      continue
+    fi
+
+    if [[ $started -ge $LIMIT ]]; then
+      log "#$n: limit of $LIMIT reached → next check — $title"
+      continue
+    fi
+    log "#$n: $author → wtpr-review — $title"
+    if [[ "$MODE" == "dry-run" ]]; then started=$((started + 1)); continue; fi
+
+    # wtpr-review exits 0 even when it skips a PR, so check what it reports.
+    out=$(wtpr-review -C "$REPO_PATH" "$n" </dev/null 2>&1) || true
+    if grep -qF "done: 1 spawned" <<<"$out"; then
+      started=$((started + 1))
+      record "$event" "$n" "reviewed"
+      notify "レビューを開始 #$n" "$author: $title" "$url"
+    else
+      log "#$n: wtpr-review failed → retry at next check"
+      printf '%s\n' "$out" | sed 's/^/    /'
+      if [[ "$FAILED" != *" $event "* ]]; then
+        FAILED="$FAILED$event "
+        notify "⚠️ レビューを開始できません #$n" "$author: $title" "$url"
+      fi
+    fi
+  done 3<<<"$rows"
+}
+
+# A second watcher would start every review twice.
+take_lock() {
+  local pid
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ -n "$pid" ]] && ps -p "$pid" -o command= 2>/dev/null | grep -qF "$PROG"; then
+      die "already running (pid $pid)"
+    fi
+    mkdir -p "$LOCK"   # left behind by a killed watcher
+  fi
+  echo $$ >"$LOCK/pid"
+  trap 'rm -rf "$LOCK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+}
+
+main() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -C|--repo-path) REPO_PATH="${2:-}"; shift 2 ;;
+      -i|--interval)  INTERVAL="${2:-}"; shift 2 ;;
+      -n|--limit)     LIMIT="${2:-}"; shift 2 ;;
+      --once)         MODE="once"; shift ;;
+      --dry-run)      MODE="dry-run"; shift ;;
+      --test-notify)  MODE="test-notify"; shift ;;
+      -h|--help)      usage; exit 0 ;;
+      *)              die "unknown option: $1" ;;
+    esac
+  done
+  [[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "--interval must be a positive number"
+  [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || die "--limit must be a positive number"
+
+  local bin
+  for bin in gh git jq cmux perl wtpr-review; do
+    command -v "$bin" >/dev/null 2>&1 || die "missing dependency: $bin"
+  done
+  with_timeout 15 cmux identify --json </dev/null 2>/dev/null | jq -e '.caller.workspace_ref' >/dev/null \
+    || die "run this inside a cmux workspace"
+
+  if [[ "$MODE" == "test-notify" ]]; then
+    notify "🤖 bot からレビュー依頼 #0 (テスト)" \
+      "example-bot: [tag] test notification" "https://github.com/pulls/review-requested"
+    log "test notification sent"
+    exit 0
+  fi
+
+  if [[ -n "$REPO_PATH" ]]; then cd "$REPO_PATH" || die "no such directory: $REPO_PATH"; fi
+  REPO_PATH=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository (use -C <dir>)"
+  REPO=$(with_timeout 60 gh repo view --json nameWithOwner -q .nameWithOwner) || die "gh repo view failed"
+  ME=$(with_timeout 60 gh api user -q .login) || die "gh api user failed"
+  STATE="$STATE_DIR/${REPO//\//-}.tsv"
+  LOCK="$STATE_DIR/${REPO//\//-}.lock"
+
+  if [[ "$MODE" == "dry-run" ]]; then check_once || exit 1; log "dry-run done"; exit 0; fi
+
+  mkdir -p "$STATE_DIR"
+  touch "$STATE"
+  take_lock
+  if [[ "$MODE" == "once" ]]; then check_once || exit 1; exit 0; fi
+
+  log "watching $REPO as $ME every ${INTERVAL}s (Ctrl-C to stop)"
+  while true; do
+    check_once || true
+    sleep "$INTERVAL"
+  done
+}
+
+main "$@"
