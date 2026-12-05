@@ -28,6 +28,9 @@ rex.bind("shift+alt+cmd+right", "pane.resize", { direction = "right" })
 -- Cmd+Shift+r: rename the tab
 rex.bind("shift+cmd+r", "client.tab.rename")
 
+-- Cmd+Shift+Option+r: rename the session
+rex.bind("shift+alt+cmd+r", "session.rename")
+
 -- Cmd+Ctrl+u: mark the focused tab as unread
 rex.bind("ctrl+cmd+u", "client.tab.unread", { unread = true })
 
