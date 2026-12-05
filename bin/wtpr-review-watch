@@ -2,8 +2,9 @@
 #
 # wtpr-review-watch — poll GitHub for PRs that request your review and react once
 # per request:
-#   - authored by a human: run `wtpr-review <n>` (worktree + Rex session or
-#                          cmux workspace)
+#   - authored by a human: run `wtpr-review --remote-control <n>` (worktree +
+#                          Rex session or cmux workspace, with the review
+#                          reachable from claude.ai / the mobile app)
 #   - authored by a bot:   only notify
 #
 # Run it inside a Rex or cmux terminal and leave it running. cmux rejects
@@ -199,7 +200,7 @@ check_once() {
     if [[ "$MODE" == "dry-run" ]]; then started=$((started + 1)); continue; fi
 
     # wtpr-review exits 0 even when it skips a PR, so check what it reports.
-    out=$(wtpr-review -C "$REPO_PATH" --terminal "$TERMINAL" "$n" </dev/null 2>&1) || true
+    out=$(wtpr-review -C "$REPO_PATH" --terminal "$TERMINAL" --remote-control "$n" </dev/null 2>&1) || true
     if grep -qF "done: 1 spawned" <<<"$out"; then
       started=$((started + 1))
       record "$event" "$n" "reviewed"

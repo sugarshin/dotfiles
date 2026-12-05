@@ -34,6 +34,7 @@ COMMAND_TPL=""
 MODEL="claude-sonnet-5-5"
 EFFORT="high"
 CLAUDE_ARGS=""
+REMOTE_CONTROL=0
 REFRESH=1
 FOCUS="false"
 TERMINAL="${WTPR_TERMINAL:-auto}"
@@ -65,6 +66,8 @@ options:
                           low|medium|high|xhigh|max (default: high)
       --claude-args <str> extra args for the default claude command
                           (e.g. --dangerously-skip-permissions)
+      --remote-control    start the default claude command with Remote Control,
+                          named like the session ("PR #<n> <title>")
       --remote <name>     remote to fetch PR heads from (default: origin)
       --no-refresh        do not update existing worktrees to the PR head
       --focus             show the last created session in the app
@@ -82,6 +85,8 @@ EOF
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+# Single-quote $1 for the shell the command is typed into (PR titles are arbitrary).
+shquote() { local sq="'" esc="'\\''"; printf "'%s'" "${1//$sq/$esc}"; }
 
 # ---- terminal backends -----------------------------------------------------
 # One sidebar entry per PR: a Rex session or a cmux workspace.
@@ -173,6 +178,7 @@ while [[ $# -gt 0 ]]; do
     --model)        MODEL="${2:-}"; shift 2 ;;
     --effort)       EFFORT="${2:-}"; shift 2 ;;
     --claude-args)  CLAUDE_ARGS="${2:-}"; shift 2 ;;
+    --remote-control) REMOTE_CONTROL=1; shift ;;
     --remote)       REMOTE="${2:-}"; shift 2 ;;
     --no-refresh)   REFRESH=0; shift ;;
     --focus)        FOCUS="true"; shift ;;
@@ -303,7 +309,11 @@ while IFS=$'\t' read -r -u 3 n title; do
     cmd=${cmd//\{\{n\}\}/$n}
     cmd=${cmd//\{\{dir\}\}/$dir}
   else
-    cmd="claude --model ${MODEL} --effort ${EFFORT} ${CLAUDE_ARGS} \"/review-pr ${url}\""
+    rc=""
+    # --remote-control takes an optional name. Always give one: a bare flag
+    # would swallow the prompt after it as the session name.
+    [[ $REMOTE_CONTROL -eq 1 ]] && rc="--remote-control $(shquote "$name")"
+    cmd="claude --model ${MODEL} --effort ${EFFORT} ${rc} ${CLAUDE_ARGS} \"/review-pr ${url}\""
   fi
 
   ws=$(term_spawn "$name" "$dir" "$cmd") \
