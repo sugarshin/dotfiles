@@ -93,6 +93,31 @@ function cycleAudioOutput() {
   if (target.setDefaultOutputDevice()) notify(`🔊 ${target.name}`);
 }
 
+// --- Display mirroring ----------------------------------------------------------
+
+// While mirroring, macOS reports each mirror set as a single screen, so the
+// displays to split back apart can't be found through hs.screen.all(); they are
+// remembered here instead. A config reload forgets them.
+let mirroringScreens = [];
+
+// Every other display mirrors the one with the menu bar, as System Settings does.
+function toggleMirroring() {
+  if (mirroringScreens.length > 0) {
+    const stopped = mirroringScreens.every((s) => s.mirrorStop());
+    mirroringScreens = [];
+    notify(stopped ? "🖥️ 拡張表示" : "ミラーリングを解除できませんでした");
+    return;
+  }
+  const primary = hs.screen.primary();
+  const others = hs.screen.all().filter((s) => s.id !== primary?.id);
+  if (!primary || others.length === 0) {
+    notify("ミラーリングできるディスプレイがありません");
+    return;
+  }
+  mirroringScreens = others.filter((s) => s.mirrorOf(primary));
+  notify(mirroringScreens.length > 0 ? "🪞 ミラーリング" : "ミラーリングできませんでした");
+}
+
 // --- Chrome bookmarks ---------------------------------------------------------
 // Reading Chrome's profile folder needs Full Disk Access for Hammerspoon 2 on
 // macOS 27; without it every read fails with "Operation not permitted".
@@ -283,6 +308,13 @@ const COMMANDS = [
     hotkey: [MOD, "a"],
     symbol: "speaker.wave.2",
     run: () => cycleAudioOutput(),
+  },
+  {
+    id: "toggle-mirroring",
+    text: "Toggle Display Mirroring",
+    hotkey: [MOD, "m"],
+    symbol: "display.2",
+    run: () => toggleMirroring(),
   },
   {
     id: "reload",
