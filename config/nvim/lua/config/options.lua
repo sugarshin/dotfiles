@@ -3,6 +3,9 @@
 vim.opt.spell = false
 vim.opt.clipboard = "unnamedplus"
 
+-- LazyVim は relativenumber = true (カーソルからの相対行番号) なので、絶対行番号に戻す
+vim.opt.relativenumber = false
+
 -- 空白の可視化 (LazyVim は list = true だが listchars は Vim デフォルトのまま)
 vim.opt.list = true
 vim.opt.listchars = {
