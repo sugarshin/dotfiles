@@ -37,6 +37,11 @@ rex.bind("ctrl+cmd+u", "client.tab.unread", { unread = true })
 -- Cmd+Ctrl+e: toggle the sidebar
 rex.bind("ctrl+cmd+e", "client.sidebar.toggle")
 
+-- Cmd+Ctrl+p / s: group the sidebar's Activity view by priority (blocked first)
+-- or by session. Cmd+. shows or hides the Activity view itself.
+rex.bind("ctrl+cmd+p", "client.sidebar.activity.by_priority")
+rex.bind("ctrl+cmd+s", "client.sidebar.activity.by_session")
+
 -- Scroll the pane, unless a full-screen app (Claude Code, nvim, less, ...) owns
 -- the screen. Rex can't scroll the alternate screen, so there the key is passed
 -- through and the app scrolls itself (see ~/.claude/keybindings.json).
