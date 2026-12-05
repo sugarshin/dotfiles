@@ -28,6 +28,9 @@ rex.bind("shift+alt+cmd+right", "pane.resize", { direction = "right" })
 -- Cmd+Shift+r: rename the tab
 rex.bind("shift+cmd+r", "client.tab.rename")
 
+-- Cmd+Ctrl+u: mark the focused tab as unread
+rex.bind("ctrl+cmd+u", "client.tab.unread", { unread = true })
+
 -- Cmd+Ctrl+e: toggle the sidebar
 rex.bind("ctrl+cmd+e", "client.sidebar.toggle")
 
