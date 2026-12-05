@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 #
-# wtpr-review — fan out PR reviews into per-PR git worktrees + cmux workspaces.
+# wtpr-review — fan out PR reviews into per-PR git worktrees + terminal sessions.
 #
 # For every target PR it does what `wtpr <n>` + a manual `/review-pr` run does,
 # but unattended and in bulk:
 #   1. fetch pull/<n>/head into the local branch pr/<n>
 #   2. create (or reuse) a worktree for it via `wtp add`
-#   3. open a cmux workspace rooted at that worktree, named "PR #<n> <title>",
+#   3. open a terminal entry rooted at that worktree, named "PR #<n> <title>",
 #      running the review command
 #      (default: claude --model claude-sonnet-5-5 --effort high "/review-pr <url>")
 #
-# Each PR therefore shows up as its own entry in the cmux sidebar, and the whole
-# batch is kept as one contiguous run directly below the workspace this ran in.
+# The entry is a Rex session or a cmux workspace (--terminal; by default the one
+# this runs inside). Each PR therefore shows up as its own entry in the sidebar,
+# and the whole batch is kept as one contiguous run directly below the entry
+# this ran in. Only the term_* functions know which terminal it is.
 #
 # Usage:
 #   wtpr-review                 # discovery mode: PRs where review is requested from you
@@ -34,6 +36,7 @@ EFFORT="high"
 CLAUDE_ARGS=""
 REFRESH=1
 FOCUS="false"
+TERMINAL="${WTPR_TERMINAL:-auto}"
 DRY_RUN=0
 PRS=()
 
@@ -52,7 +55,7 @@ options:
                           of gh-dash's list, which sorts by updated desc)
       --newest            shorthand for --order desc
   -q, --query <str>       extra GitHub search qualifiers, e.g. '-author:app/renovate'
-  -c, --command <tpl>     command to run in each workspace.
+  -c, --command <tpl>     command to run in each session.
                           {{url}} / {{n}} / {{dir}} are substituted.
                           (default: claude --model <model> --effort <level>
                                     "/review-pr {{url}}")
@@ -64,17 +67,99 @@ options:
                           (e.g. --dangerously-skip-permissions)
       --remote <name>     remote to fetch PR heads from (default: origin)
       --no-refresh        do not update existing worktrees to the PR head
-      --focus             focus the last created workspace
+      --focus             show the last created session in the app
+                          (Rex: needs Remote Control on in its settings)
+      --terminal <name>   rex|cmux|auto (default: auto, or $WTPR_TERMINAL).
+                          auto picks the terminal this runs inside, else rex.
       --dry-run           print what would happen, change nothing
   -h, --help              this help
 
-cleanup: `wtrm -y pr/<n>` removes a worktree, `cmux close-workspace --workspace <ref>` its session.
+cleanup: `wtrm -y pr/<n>` removes a worktree; `rex kill <session>` or
+`cmux close-workspace --workspace <ref>` its session.
 EOF
 }
 
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+
+# ---- terminal backends -----------------------------------------------------
+# One sidebar entry per PR: a Rex session or a cmux workspace.
+
+# Prefer the terminal we are inside. Rex is the fallback outside both, because
+# its CLI reaches the server from any process; cmux refuses ones it didn't start.
+detect_terminal() {
+  if [[ -n "${REX_BLOCK:-}" ]] && command -v rex >/dev/null 2>&1; then
+    echo rex
+  elif command -v cmux >/dev/null 2>&1 \
+       && cmux identify --json 2>/dev/null | jq -e '.caller.workspace_ref' >/dev/null 2>&1; then
+    echo cmux
+  elif command -v rex >/dev/null 2>&1; then
+    echo rex
+  elif command -v cmux >/dev/null 2>&1; then
+    echo cmux
+  else
+    return 1
+  fi
+}
+
+# Print the ID of the entry this script runs in, or nothing.
+term_anchor() {
+  case "$TERMINAL" in
+    rex)
+      [[ -n "${REX_BLOCK:-}" ]] || return 0
+      rex whoami --json 2>/dev/null | jq -r '.session_id // empty' ;;
+    cmux)
+      cmux identify --json 2>/dev/null | jq -r '.caller.workspace_ref // empty' ;;
+  esac
+}
+
+# term_spawn <name> <dir> <cmd> — open an entry whose shell starts in <dir> and
+# runs <cmd>, without taking focus. Prints the new entry's ID (cmux: maybe none).
+term_spawn() {
+  local name=$1 dir=$2 cmd=$3 out id block
+  case "$TERMINAL" in
+    rex)
+      # Session labels are capped at 128 characters.
+      name=$(printf '%s' "$name" | perl -CS -pe '$_ = substr($_, 0, 128)')
+      out=$(rex new "$name" -c "$dir" --json 2>&1) \
+        || { warn "rex new failed: $out"; return 1; }
+      id=$(jq -r '.session_id // empty' <<<"$out")
+      block=$(jq -r '.initial_windows[0].block_ids[0] // empty' <<<"$out")
+      [[ -n "$id" && -n "$block" ]] || { warn "unexpected output from rex new: $out"; return 1; }
+      # Type the command into the shell instead of making it the pane's program:
+      # the shell stays usable after the review exits, as with cmux's --command.
+      # -s is required: without it rex looks for the block in our own session.
+      if ! { rex send -s "$id" -b "$block" "$cmd" \
+             && rex send-key -s "$id" -b "$block" enter; } >/dev/null 2>&1; then
+        rex kill "$id" >/dev/null 2>&1
+        warn "could not start the command in Rex session $id"
+        return 1
+      fi
+      printf '%s\n' "$id" ;;
+    cmux)
+      out=$(cmux new-workspace --name "$name" --cwd "$dir" --command "$cmd" --focus false 2>&1) \
+        || { warn "cmux new-workspace failed: $out"; return 1; }
+      printf '%s\n' "$out" | grep -oE 'workspace:[0-9]+' | head -n1
+      return 0 ;;
+  esac
+}
+
+# term_place <id> <after> — move entry <id> directly below entry <after>.
+term_place() {
+  case "$TERMINAL" in
+    rex)  rex session move "$1" --after "$2" ;;
+    cmux) cmux reorder-workspace --workspace "$1" --after "$2" ;;
+  esac >/dev/null 2>&1
+}
+
+# term_select <id> — show entry <id> in the app.
+term_select() {
+  case "$TERMINAL" in
+    rex)  rex "do" session.select session_id="$1" ;;
+    cmux) cmux select-workspace --workspace "$1" ;;
+  esac >/dev/null 2>&1
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -91,6 +176,7 @@ while [[ $# -gt 0 ]]; do
     --remote)       REMOTE="${2:-}"; shift 2 ;;
     --no-refresh)   REFRESH=0; shift ;;
     --focus)        FOCUS="true"; shift ;;
+    --terminal)     TERMINAL="${2:-}"; shift 2 ;;
     --dry-run)      DRY_RUN=1; shift ;;
     -h|--help)      usage; exit 0 ;;
     -*)             die "unknown option: $1" ;;
@@ -102,9 +188,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for bin in gh git wtp cmux jq; do
+for bin in gh git wtp jq; do
   command -v "$bin" >/dev/null 2>&1 || die "missing dependency: $bin"
 done
+
+case "$TERMINAL" in
+  auto)     TERMINAL=$(detect_terminal) || die "missing dependency: rex or cmux" ;;
+  rex|cmux) command -v "$TERMINAL" >/dev/null 2>&1 || die "missing dependency: $TERMINAL" ;;
+  *)        die "--terminal must be rex, cmux or auto: $TERMINAL" ;;
+esac
+if [[ "$TERMINAL" == rex ]]; then ENTRY="session"; else ENTRY="workspace"; fi
 
 [[ -n "$REPO_PATH" ]] && { cd "$REPO_PATH" || die "no such directory: $REPO_PATH"; }
 git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository (use -C <dir>)"
@@ -134,7 +227,7 @@ else
   # sort/order are applied server-side (default: least-recently-updated first =
   # the bottom of gh-dash's list). Fetch more candidates than --limit so that
   # PRs that fail to set up don't eat into the quota; the spawn loop stops once
-  # $LIMIT workspaces have actually been created.
+  # $LIMIT sessions have actually been created.
   page=$((LIMIT * 4 + 10)); [[ $page -gt 100 ]] && page=100
   rows=$(gh api -X GET search/issues -f q="$q" -f sort="$SORT" -f order="$ORDER" \
            -F per_page="$page" --jq '.items[] | select(.user.type != "Bot") | [.number, .title] | @tsv') \
@@ -147,24 +240,25 @@ rows=$(printf '%s' "$rows" | sed '/^$/d')
 
 count=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
 if [[ $SPAWN_LIMIT -gt 0 ]]; then
-  info "$REPO: $count candidate PR(s), spawning up to $SPAWN_LIMIT (sort=$SORT $ORDER, main worktree: $MAIN)"
+  info "$REPO: $count candidate PR(s), spawning up to $SPAWN_LIMIT (sort=$SORT $ORDER, main worktree: $MAIN, terminal: $TERMINAL)"
 else
-  info "$REPO: $count PR(s) to set up (main worktree: $MAIN)"
+  info "$REPO: $count PR(s) to set up (main worktree: $MAIN, terminal: $TERMINAL)"
 fi
 
-# cmux creates a workspace directly below the *currently selected* one, so a
-# batch spawned while the sidebar selection moves around ends up scattered.
-# Anchor the batch to the workspace this script runs in — `identify`'s caller is
-# unaffected by whatever the user selects — and re-anchor to each workspace we
-# create, so the PRs land as one contiguous run in target order.
-ANCHOR=$(cmux identify --json 2>/dev/null | jq -r '.caller.workspace_ref // empty')
-[[ -n "$ANCHOR" ]] || warn "not inside a cmux workspace — cannot pin the sidebar order"
+# Neither terminal puts a new entry next to the one this runs in: cmux creates
+# it below the *currently selected* workspace, so a batch spawned while the
+# sidebar selection moves around ends up scattered; Rex appends it to the end of
+# the session list. Anchor the batch to the entry this script runs in — found
+# from our own process, not from whatever the user selects — and re-anchor to
+# each entry we create, so the PRs land as one contiguous run in target order.
+ANCHOR=$(term_anchor)
+[[ -n "$ANCHOR" ]] || warn "not inside a $TERMINAL $ENTRY — cannot pin the sidebar order"
 
 created=0
 last_ws=""
 
-# Read rows from fd 3: wtp's post_create hooks (bun install), git and cmux all
-# inherit stdin and must not swallow the remaining rows.
+# Read rows from fd 3: wtp's post_create hooks (bun install), git and the
+# terminal's CLI all inherit stdin and must not swallow the remaining rows.
 while IFS=$'\t' read -r -u 3 n title; do
   [[ -n "$n" ]] || continue
   [[ $SPAWN_LIMIT -gt 0 && $created -ge $SPAWN_LIMIT ]] && break
@@ -180,8 +274,8 @@ while IFS=$'\t' read -r -u 3 n title; do
     else
       info "[dry-run] #$n: fetch $REMOTE pull/$n/head:$branch, wtp add $branch"
     fi
-    info "[dry-run] #$n: cmux new-workspace --name \"$name\" --cwd <dir>"
-    [[ -n "$ANCHOR" ]] && info "[dry-run] #$n: reorder-workspace --after $ANCHOR"
+    info "[dry-run] #$n: new $TERMINAL $ENTRY \"$name\" in <dir>"
+    [[ -n "$ANCHOR" ]] && info "[dry-run] #$n: place it after $ANCHOR"
     created=$((created + 1))
     continue
   fi
@@ -212,25 +306,25 @@ while IFS=$'\t' read -r -u 3 n title; do
     cmd="claude --model ${MODEL} --effort ${EFFORT} ${CLAUDE_ARGS} \"/review-pr ${url}\""
   fi
 
-  out=$(cmux new-workspace --name "$name" --cwd "$dir" --command "$cmd" --focus false 2>&1) \
-    || { warn "#$n: cmux new-workspace failed: $out"; continue; }
-  ws=$(printf '%s\n' "$out" | grep -oE 'workspace:[0-9]+' | head -n1)
+  ws=$(term_spawn "$name" "$dir" "$cmd") \
+    || { warn "#$n: could not open a $TERMINAL $ENTRY — skipped"; continue; }
   last_ws="${ws:-$last_ws}"
   if [[ -n "$ANCHOR" && -n "$ws" ]]; then
     # Only advance the anchor on success: a failed move leaves $ws at an unknown
     # position, so keep chaining from the last one we actually placed.
-    if cmux reorder-workspace --workspace "$ws" --after "$ANCHOR" >/dev/null 2>&1; then
+    if term_place "$ws" "$ANCHOR"; then
       ANCHOR="$ws"
     else
       warn "#$n: could not place $ws after $ANCHOR — sidebar order may be off"
     fi
   fi
-  info "#$n: ${ws:-workspace} ready — $title"
+  info "#$n: ${ws:-$ENTRY} ready — $title"
   created=$((created + 1))
 done 3<<< "$rows"
 
 if [[ "$FOCUS" == "true" && -n "$last_ws" && $DRY_RUN -eq 0 ]]; then
-  cmux select-workspace --workspace "$last_ws" >/dev/null 2>&1 || true
+  term_select "$last_ws" \
+    || warn "could not show $last_ws (Rex: turn on Remote Control in its settings)"
 fi
 
 info "done: ${created} spawned"

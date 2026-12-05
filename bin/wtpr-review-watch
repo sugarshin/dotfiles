@@ -2,11 +2,13 @@
 #
 # wtpr-review-watch — poll GitHub for PRs that request your review and react once
 # per request:
-#   - authored by a human: run `wtpr-review <n>` (worktree + cmux workspace)
+#   - authored by a human: run `wtpr-review <n>` (worktree + Rex session or
+#                          cmux workspace)
 #   - authored by a bot:   only notify
 #
-# Run it inside a cmux workspace and leave it running. cmux rejects connections
-# from processes it did not start, so launchd / cron cannot do this job.
+# Run it inside a Rex or cmux terminal and leave it running. cmux rejects
+# connections from processes it did not start, so launchd / cron cannot do this
+# job with cmux.
 #
 # Handled requests are remembered by the ID of the review-request event, so a
 # re-request triggers again while a still-pending request does not.
@@ -23,6 +25,7 @@ REPO_PATH=""
 INTERVAL=180
 LIMIT=3
 MODE="loop"   # loop | once | dry-run | test-notify
+TERMINAL="${WTPR_TERMINAL:-auto}"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/wtpr-review-watch"
 STATE=""
@@ -38,6 +41,8 @@ options:
   -C, --repo-path <dir>   repo working tree to watch (default: cwd)
   -i, --interval <sec>    seconds between checks (default: 180)
   -n, --limit <n>         max reviews to start per check; the rest wait (default: 3)
+      --terminal <name>   rex|cmux|auto, passed on to wtpr-review
+                          (default: auto, or $WTPR_TERMINAL)
       --once              check once and exit
       --dry-run           check once, print what would happen, change nothing
       --test-notify       send one test notification and exit
@@ -54,19 +59,53 @@ log() { printf '%s  %s\n' "$(date '+%m/%d %H:%M')" "$*"; }
 # macOS ships no `timeout`; a hung request must not stall the watcher silently.
 with_timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 
-# notify <title> <message> <url> — banner (click opens the PR) + an entry in
-# cmux's notification list, which survives a missed banner. Without permission
-# for terminal-notifier, cmux shows the banner instead (click opens cmux).
+# Same choice as wtpr-review's: the terminal we are inside, else rex.
+detect_terminal() {
+  if [[ -n "${REX_BLOCK:-}" ]] && command -v rex >/dev/null 2>&1; then
+    echo rex
+  elif command -v cmux >/dev/null 2>&1 \
+       && cmux identify --json 2>/dev/null | jq -e '.caller.workspace_ref' >/dev/null 2>&1; then
+    echo cmux
+  elif command -v rex >/dev/null 2>&1; then
+    echo rex
+  elif command -v cmux >/dev/null 2>&1; then
+    echo cmux
+  else
+    return 1
+  fi
+}
+
+# rex_banner <title> <body> — a native notification through OSC 777, shown when
+# "Terminal notifications" is on in Rex's settings (click opens this tab).
+# OSC 777 separates fields with ';' and ends at a control character.
+rex_banner() {
+  local title body
+  title=$(printf '%s' "$1" | tr ';' ',' | tr -d '\000-\037\177')
+  body=$(printf '%s' "$2" | tr ';' ',' | tr -d '\000-\037\177')
+  { printf '\033]777;notify;%s;%s\007' "$title" "$body" >/dev/tty; } 2>/dev/null
+}
+
+# notify <title> <message> <url> — banner (click opens the PR). Without
+# permission for terminal-notifier, the terminal shows the banner instead (click
+# opens the terminal). cmux also keeps an entry in its notification list, which
+# survives a missed banner; Rex has no such list, so the log line is the record.
 # terminal-notifier parses a message that starts with '[' as a plist, so callers
 # must not start <message> with a PR title ("[tag] ...").
 notify() {
-  local cmux_banner="false"
-  if ! with_timeout 15 terminal-notifier -title "$1" -message "$2" -open "$3" \
+  local fallback="true"
+  if with_timeout 15 terminal-notifier -title "$1" -message "$2" -open "$3" \
     -group "wtpr-review-watch:$3" </dev/null >/dev/null 2>&1; then
-    cmux_banner="true"
+    fallback="false"
   fi
-  with_timeout 15 cmux notify --title "$1" --body "$2 — $3" --desktop "$cmux_banner" \
-    </dev/null >/dev/null 2>&1 || log "warning: notification failed: $1"
+  case "$TERMINAL" in
+    rex)
+      if [[ "$fallback" == "true" ]]; then
+        rex_banner "$1" "$2 — $3" || log "warning: notification failed: $1"
+      fi ;;
+    cmux)
+      with_timeout 15 cmux notify --title "$1" --body "$2 — $3" --desktop "$fallback" \
+        </dev/null >/dev/null 2>&1 || log "warning: notification failed: $1" ;;
+  esac
 }
 
 # One row per PR (event-id falls back to pr-<n> if none is found): event-id, number, author type, author, url, title.
@@ -104,9 +143,16 @@ record() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(date '+%Y-%m-%dT%H:%M:%S%z')" >>"$STATE" \
     || die "cannot write $STATE"
 }
-has_workspace() {
-  CMUX_QUIET=1 with_timeout 15 cmux workspace list 2>/dev/null </dev/null \
-    | grep -F "PR #$1 " >/dev/null
+# Whether a review of PR <n> is already open: wtpr-review names it "PR #<n> ...".
+has_session() {
+  case "$TERMINAL" in
+    rex)
+      with_timeout 15 rex ls --json 2>/dev/null </dev/null \
+        | jq -e --arg p "PR #$1 " 'any(.sessions[]?; .label | startswith($p))' >/dev/null ;;
+    cmux)
+      CMUX_QUIET=1 with_timeout 15 cmux workspace list 2>/dev/null </dev/null \
+        | grep -F "PR #$1 " >/dev/null ;;
+  esac
 }
 
 check_once() {
@@ -136,11 +182,11 @@ check_once() {
       continue
     fi
 
-    # First request we see, yet its workspace is open: started by hand already.
-    if ! was_seen_before "$n" && has_workspace "$n"; then
-      log "#$n: workspace already open → skip — $title"
+    # First request we see, yet its session is open: started by hand already.
+    if ! was_seen_before "$n" && has_session "$n"; then
+      log "#$n: session already open → skip — $title"
       [[ "$MODE" == "dry-run" ]] && continue
-      notify "レビュー依頼 #$n (workspace は既にあります)" "$author: $title" "$url"
+      notify "レビュー依頼 #$n (セッションは既にあります)" "$author: $title" "$url"
       record "$event" "$n" "already-open"
       continue
     fi
@@ -153,7 +199,7 @@ check_once() {
     if [[ "$MODE" == "dry-run" ]]; then started=$((started + 1)); continue; fi
 
     # wtpr-review exits 0 even when it skips a PR, so check what it reports.
-    out=$(wtpr-review -C "$REPO_PATH" "$n" </dev/null 2>&1) || true
+    out=$(wtpr-review -C "$REPO_PATH" --terminal "$TERMINAL" "$n" </dev/null 2>&1) || true
     if grep -qF "done: 1 spawned" <<<"$out"; then
       started=$((started + 1))
       record "$event" "$n" "reviewed"
@@ -191,6 +237,7 @@ main() {
       -C|--repo-path) REPO_PATH="${2:-}"; shift 2 ;;
       -i|--interval)  INTERVAL="${2:-}"; shift 2 ;;
       -n|--limit)     LIMIT="${2:-}"; shift 2 ;;
+      --terminal)     TERMINAL="${2:-}"; shift 2 ;;
       --once)         MODE="once"; shift ;;
       --dry-run)      MODE="dry-run"; shift ;;
       --test-notify)  MODE="test-notify"; shift ;;
@@ -202,11 +249,22 @@ main() {
   [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || die "--limit must be a positive number"
 
   local bin
-  for bin in gh git jq cmux perl wtpr-review; do
+  for bin in gh git jq perl wtpr-review; do
     command -v "$bin" >/dev/null 2>&1 || die "missing dependency: $bin"
   done
-  with_timeout 15 cmux identify --json </dev/null 2>/dev/null | jq -e '.caller.workspace_ref' >/dev/null \
-    || die "run this inside a cmux workspace"
+  case "$TERMINAL" in
+    auto)     TERMINAL=$(detect_terminal) || die "missing dependency: rex or cmux" ;;
+    rex|cmux) command -v "$TERMINAL" >/dev/null 2>&1 || die "missing dependency: $TERMINAL" ;;
+    *)        die "--terminal must be rex, cmux or auto: $TERMINAL" ;;
+  esac
+  case "$TERMINAL" in
+    rex)
+      with_timeout 15 rex --autostart=false whoami --json </dev/null >/dev/null 2>&1 \
+        || die "cannot reach the Rex server" ;;
+    cmux)
+      with_timeout 15 cmux identify --json </dev/null 2>/dev/null | jq -e '.caller.workspace_ref' >/dev/null \
+        || die "run this inside a cmux workspace" ;;
+  esac
 
   if [[ "$MODE" == "test-notify" ]]; then
     notify "🤖 bot からレビュー依頼 #0 (テスト)" \

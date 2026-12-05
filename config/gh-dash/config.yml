@@ -78,11 +78,12 @@ defaults:
     refetchIntervalMinutes: 30
 keybindings:
     prs:
-        # W: create a worktree for the highlighted PR and open a cmux workspace
-        # running /review-pr in it. Blocks the dashboard until wtp's post_create
-        # hooks finish (usually ~15s, longer when bun install has work to do).
+        # W: create a worktree for the highlighted PR and open a terminal session
+        # (Rex, or cmux when gh-dash runs inside it) running /review-pr in it.
+        # Blocks the dashboard until wtp's post_create hooks finish (usually
+        # ~15s, longer when bun install has work to do).
         - key: W
-          name: review in cmux
+          name: review in worktree
           command: >
             wtpr-review -C {{.RepoPath}} {{.PrNumber}}
         # B: same, but for every open PR that requests your review in this repo.
