@@ -168,7 +168,6 @@ cask "claude"
 cask "cmux"
 # OpenAI's coding agent that runs in your terminal
 cask "codex"
-# Containerized environments for coding agents
 cask "dagger/tap/container-use"
 # Universal database tool and SQL client
 cask "dbeaver-community"
@@ -180,8 +179,11 @@ cask "entireio/tap/entire", trusted: true
 cask "expo-orbit"
 # Collaborative team software
 cask "figma"
+# Fira Code patched with Nerd Fonts developer icons
 cask "font-fira-code-nerd-font"
+# Japanese Hack variant with Nerd Fonts icons
 cask "font-hackgen-nerd"
+# Icon-only font providing Nerd Fonts symbols for terminal fallback
 cask "font-symbols-only-nerd-font"
 # Set of tools to manage resources and applications hosted on Google Cloud
 cask "gcloud-cli"
@@ -190,7 +192,7 @@ cask "ghostty"
 # Web browser
 cask "google-chrome"
 # Desktop automation, scripted in JavaScript
-cask "hammerspoon2"
+cask "hammerspoon/tap/hammerspoon2", trusted: true
 # iOS Sideloading Companion
 cask "iloader"
 # Keyboard customiser
@@ -211,6 +213,8 @@ cask "notunes"
 cask "qfinder-pro"
 # Standalone app for debugging React Native apps
 cask "react-native-debugger"
+# Terminal multiplexer with persistent sessions
+cask "rex-app"
 # Web browser
 cask "safari-technology-preview"
 # Web browser
