@@ -217,6 +217,8 @@ cask "react-native-debugger"
 cask "rex-app"
 # Web browser
 cask "safari-technology-preview"
+# Terminal-based web browser
+cask "terminal-browser"
 # Web browser
 cask "thebrowsercompany-dia"
 go "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
