@@ -12,6 +12,7 @@ export EDITOR="nvim"
 # --- Tool Roots ---
 export PYENV_ROOT="$HOME/.pyenv"
 export BUN_INSTALL="$HOME/.bun"
+export PNPM_HOME="$HOME/Library/pnpm"
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export JAVA_HOME="/opt/homebrew/opt/openjdk@17"
 
@@ -21,6 +22,7 @@ path=(
   $HOME/.local/bin
   $HOME/.antigravity/antigravity/bin
   $BUN_INSTALL/bin
+  $PNPM_HOME/bin
   $PYENV_ROOT/bin
   $HOME/go/bin
   /opt/homebrew/opt/postgresql@17/bin
