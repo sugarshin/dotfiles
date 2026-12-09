@@ -11,5 +11,4 @@ font-codepoint-map = U+3000-U+303F,U+3040-U+309F,U+30A0-U+30FF,U+3400-U+4DBF,U+4
 
 desktop-notifications = true
 
-keybind = shift+enter=text:\n
 keybind = cmd+shift+z=toggle_split_zoom
