@@ -211,6 +211,30 @@ function openInChrome(url, profile) {
     .start();
 }
 
+// --- Chrome tabs --------------------------------------------------------------
+// Chrome's own menu item moves the tab itself, so it keeps its history and page
+// state. AppleScript's `move` is no substitute: Chrome implements it by closing
+// the tab and opening a blank New Tab page in the destination.
+
+const MOVE_TAB_TO_NEW_WINDOW = "タブを新しいウィンドウに移動";
+
+// Moves the tab(s) selected in the given window into a new window. Works in any
+// app with that menu item, which in practice means Chrome.
+function moveTabToNewWindow(win) {
+  const app = win?.application;
+  if (!app) return;
+  // The menu acts on Chrome's frontmost window, and Chrome only finishes coming
+  // to the front after focus() returns.
+  win.focus();
+  hs.timer.doAfter(0.2, () => {
+    // Chrome's string tables don't settle the Japanese title of the Tab menu, so
+    // if the path misses, search every menu (slower: it walks Bookmarks too).
+    if (!app.selectMenuItemByPath(["タブ", MOVE_TAB_TO_NEW_WINDOW]) && !app.selectMenuItemByName(MOVE_TAB_TO_NEW_WINDOW)) {
+      notify(`${app.name} のメニューに「${MOVE_TAB_TO_NEW_WINDOW}」がありません`);
+    }
+  });
+}
+
 // --- Applications -------------------------------------------------------------
 
 const APP_DIRS = [
@@ -527,6 +551,13 @@ const COMMANDS = [
     hotkey: [MOD_CMD, "left"],
     symbol: "arrow.left.square",
     run: (w) => moveToAdjacentScreen("previous", w),
+  },
+  {
+    id: "move-tab-to-new-window",
+    text: "Move Tab to New Window",
+    subText: "Chrome で選んでいるタブを新しいウィンドウに切り出す",
+    symbol: "macwindow.badge.plus",
+    run: (w) => moveTabToNewWindow(w),
   },
   {
     id: "toggle-audio",
