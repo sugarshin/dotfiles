@@ -20,16 +20,16 @@ function notify(message) {
 // Actions take the target window explicitly: once the launcher has been shown,
 // the focused window is no longer reliably the one the user was looking at.
 
-// Keeps the window's position and size proportional to the screen, so a left
-// half stays a left half on a display with a different resolution.
+// moveToScreen() keeps the window's position and size proportional to the
+// screen, so a left half stays a left half on a display with a different
+// resolution.
 function moveToAdjacentScreen(direction, win) {
   win = win || hs.window.focusedWindow();
   const from = win && win.screen;
-  const frame = win && win.frame;
-  if (!from || !frame) return;
+  if (!from) return;
   const to = direction === "next" ? from.next() : from.previous();
   if (to.uuid === from.uuid) return;
-  win.frame = frame.toUnitRect(from.frame).fromUnitRect(to.frame);
+  win.moveToScreen(to);
 }
 
 // Runs fn(win, frame, screenFrame) on the given (or focused) window; whatever
@@ -302,7 +302,7 @@ const JQ = "/opt/homebrew/bin/jq";
 const shellQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 
 // Runs op and returns its JSON output after the jq filter. hs.task (as of
-// 1.0.0-beta.8) drops any chunk of output that ends partway through a multi-byte
+// 1.0.0-beta.9) drops any chunk of output that ends partway through a multi-byte
 // UTF-8 character, which garbles a list with Japanese titles, so jq escapes
 // everything to ASCII (and keeps only the fields used here).
 function runOp(args, filter = ".") {
