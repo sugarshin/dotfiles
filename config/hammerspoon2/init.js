@@ -118,6 +118,37 @@ function toggleMirroring() {
   notify(mirroringScreens.length > 0 ? "🪞 ミラーリング" : "ミラーリングできませんでした");
 }
 
+// --- Awake with the lid closed ------------------------------------------------
+// bin/lidawake does the work (see the comment there). This offers it in the
+// launcher, and shows a menu bar icon while closing the lid won't put the Mac
+// to sleep, so it doesn't go into a bag like that by mistake.
+
+const LIDAWAKE = `${hs.fs.homeDirectory()}/dotfiles/bin/lidawake`;
+
+function lidawake(args, message) {
+  hs.task
+    .runAsync(LIDAWAKE, args, { timeout: 30 })
+    .then(() => notify(message))
+    .catch((e) => notify(`lidawake: ${(e.stderr || e.message).trim()}`))
+    .finally(updateLidawakeIcon);
+}
+
+const lidawakeIcon = hs.menubar.create(true);
+lidawakeIcon.setIcon(HSImage.fromSymbol("cup.and.saucer.fill"));
+lidawakeIcon.setTooltip("蓋を閉じてもスリープしません");
+lidawakeIcon.setMenu([{ title: "蓋を閉じたらスリープさせる", fn: () => lidawake(["off"], "💤 蓋を閉じたらスリープします") }]);
+
+// Reads the setting itself rather than lidawake's state, so the icon also
+// shows a disablesleep that something else turned on.
+function updateLidawakeIcon() {
+  hs.task
+    .runAsync("/usr/sbin/ioreg", ["-r", "-k", "SleepDisabled", "-d", "1"])
+    .then((r) => (r.stdout.includes('"SleepDisabled" = Yes') ? lidawakeIcon.show() : lidawakeIcon.hide()))
+    .catch(() => {});
+}
+updateLidawakeIcon();
+const lidawakeIconTimer = hs.timer.doEvery(30, updateLidawakeIcon);
+
 // --- Chrome bookmarks ---------------------------------------------------------
 // Reading Chrome's profile folder needs Full Disk Access for Hammerspoon 2 on
 // macOS 27; without it every read fails with "Operation not permitted".
@@ -510,6 +541,27 @@ const COMMANDS = [
     hotkey: [MOD, "m"],
     symbol: "display.2",
     run: () => toggleMirroring(),
+  },
+  {
+    id: "lidawake-auto",
+    text: "Lid Awake: While Claude Works",
+    subText: "Claude Code の作業中は、蓋を閉じてもスリープしない",
+    symbol: "cup.and.saucer",
+    run: () => lidawake(["auto"], "☕️ Claude の作業中は蓋を閉じても動きます"),
+  },
+  {
+    id: "lidawake-3h",
+    text: "Lid Awake: 3 Hours",
+    subText: "これから 3 時間、蓋を閉じてもスリープしない",
+    symbol: "cup.and.saucer.fill",
+    run: () => lidawake(["on", "3h"], "☕️ 3 時間は蓋を閉じても動きます"),
+  },
+  {
+    id: "lidawake-off",
+    text: "Lid Awake: Off",
+    subText: "蓋を閉じたら普通にスリープする",
+    symbol: "moon.zzz",
+    run: () => lidawake(["off"], "💤 蓋を閉じたらスリープします"),
   },
   {
     id: "1password",

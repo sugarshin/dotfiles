@@ -1,0 +1,215 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# Keeps the Mac awake with the lid closed: while Claude Code is working
+# (`lidawake auto`) or for a set time (`lidawake on 3h`).
+#
+# caffeinate, and the IOKit assertions behind Hammerspoon's hs.power, can't stop
+# the sleep that closing the lid causes; only `pmset -a disablesleep 1` can. It
+# needs root and stays set until something sets it back, so the subcommands
+# only record what was asked for. `lidawake tick`, run by launchd every 30
+# seconds (setup/darwin/lidawake.sh), is the only thing that changes the
+# setting, so however a session ends, the Mac sleeps normally again within 30
+# seconds.
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lidawake"
+LOG="$HOME/Library/Logs/lidawake.log"
+MIN_BATTERY=20 # percent; on battery below this, let the Mac sleep
+PMSET=/usr/bin/pmset
+COMMAND="lidawake ${*:-status}"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: lidawake auto       keep awake while Claude Code is working (stays on until off)
+       lidawake on [3h]    keep awake for a set time, e.g. 90m or 3h
+       lidawake off        turn both off
+       lidawake [status]   show the setting and why
+       lidawake tick       apply the setting (run by launchd)
+EOF
+}
+
+seconds() {
+  if [[ $1 =~ ^([0-9]+)([hm])$ ]]; then
+    local n=$((10#${BASH_REMATCH[1]}))
+    if [ "${BASH_REMATCH[2]}" = h ]; then
+      echo $((n * 3600))
+    else
+      echo $((n * 60))
+    fi
+  else
+    echo "lidawake: give the time as 90m or 3h, not '$1'" >&2
+    return 1
+  fi
+}
+
+# Claude Code runs `caffeinate -i -t 300` as its own child while it is working,
+# and not while it waits for input. That is undocumented: if it changes, auto
+# just stops keeping the Mac awake.
+claude_working() {
+  ps -axo pid=,ppid=,comm= | awk '
+    { comm[$1] = $3; parent[$1] = $2 }
+    END {
+      for (p in comm)
+        if (comm[p] ~ /(^|\/)caffeinate$/ && comm[parent[p]] ~ /(^|\/)claude$/) exit 0
+      exit 1
+    }'
+}
+
+# Prints why the Mac should stay awake with the lid closed, or nothing.
+reason() {
+  local until
+  if [ -f "$STATE_DIR/until" ]; then
+    until=$(cat "$STATE_DIR/until")
+    if [ "$until" -gt "$(date +%s)" ]; then
+      echo "on until $(date -r "$until" '+%m/%d %H:%M')"
+      return
+    fi
+  fi
+  if [ -f "$STATE_DIR/auto" ] && claude_working; then
+    echo "Claude Code is working"
+  fi
+}
+
+# Prints why the Mac has to be let sleep anyway, or nothing.
+veto() {
+  local batt percent thermal
+  batt=$($PMSET -g batt)
+  percent=$(printf '%s\n' "$batt" | grep -Eo '[0-9]+%' | head -1 | tr -d % || true)
+  if [[ $batt == *"'Battery Power'"* ]] && [ "${percent:-0}" -lt "$MIN_BATTERY" ]; then
+    echo "battery at ${percent:-?}%"
+    return
+  fi
+  # pmset -g therm reports nothing on Apple silicon. NSProcessInfo.thermalState
+  # does: 0 nominal, 1 fair, 2 serious, 3 critical. Not knowing counts as hot.
+  thermal=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.thermalState' 2>/dev/null) || true
+  if ! [ "${thermal:-x}" -lt 2 ] 2>/dev/null; then
+    echo "running hot (thermal state ${thermal:-unknown} of 3)"
+  fi
+}
+
+# Sets WANT (1: keep awake with the lid closed, 0: don't) and WHY.
+decide() {
+  local vetoed
+  WANT=0
+  WHY=$(reason)
+  if [ -z "$WHY" ]; then
+    WHY="nothing asks for it"
+    return
+  fi
+  vetoed=$(veto)
+  if [ -n "$vetoed" ]; then
+    WHY="$WHY, but $vetoed"
+    return
+  fi
+  WANT=1
+}
+
+sleep_disabled() {
+  [[ $(/usr/sbin/ioreg -r -k SleepDisabled -d 1) == *'"SleepDisabled" = Yes'* ]]
+}
+
+lid_closed() {
+  [[ $(/usr/sbin/ioreg -r -k AppleClamshellState -d 1) == *'"AppleClamshellState" = Yes'* ]]
+}
+
+# Whether a display is plugged in, read from the hardware: each external display
+# output (an IOMobileFramebufferShim with "external" = Yes) carries
+# DisplayAttributes only while a display is attached to it. What WindowServer
+# reports (system_profiler, NSScreen) claimed an external display with the lid
+# closed and nothing plugged in. Not knowing counts as no, so the Mac sleeps
+# rather than staying awake in a bag.
+external_display() {
+  /usr/sbin/ioreg -r -c IOMobileFramebufferShim -d 1 -w0 2>/dev/null | LC_ALL=C awk '
+    /^\+-o/ { if (external && attached) found = 1; external = 0; attached = 0 }
+    /"external" = Yes/ { external = 1 }
+    /"DisplayAttributes" =/ { attached = 1 }
+    END { if (external && attached) found = 1; exit !found }'
+}
+
+# Every change goes to the log file, with the command that made it: the
+# launcher and a terminal run `lidawake on` and the like, launchd runs tick.
+log() {
+  echo "$(date '+%F %T') $* ($COMMAND)" >>"$LOG"
+}
+
+switch() {
+  sudo -n "$PMSET" -a disablesleep "$WANT"
+  log "disablesleep $WANT: $WHY"
+  # Setting it back while the lid is closed doesn't make macOS sleep (seen on
+  # macOS 27.2), so do it here, unless an external display is keeping the Mac
+  # in clamshell mode on purpose.
+  if [ "$WANT" = 0 ] && lid_closed; then
+    if external_display; then
+      log "lid is closed, but an external display is in use: staying awake"
+    else
+      log "lid is closed: sleeping now"
+      sudo -n "$PMSET" sleepnow >/dev/null
+    fi
+  fi
+}
+
+# With sleep disabled, closing the lid leaves the display on until display
+# sleep comes round (2 minutes on battery, 10 on power), and the screen lock
+# counts from that. Turn it off once per closing, unless an external display is
+# in use, since this would turn that off too.
+display_off_when_closed() {
+  local marker="$STATE_DIR/display-off"
+  if ! lid_closed; then
+    rm -f "$marker"
+  elif sleep_disabled && [ ! -e "$marker" ] && ! external_display; then
+    "$PMSET" displaysleepnow >/dev/null
+    touch "$marker"
+    log "lid is closed: display off"
+  fi
+}
+
+tick() {
+  local have=0
+  decide
+  if sleep_disabled; then have=1; fi
+  if [ "$WANT" != "$have" ]; then switch; fi
+  display_off_when_closed
+}
+
+status() {
+  local have=off auto=off
+  decide
+  if sleep_disabled; then have=on; fi
+  if [ -f "$STATE_DIR/auto" ]; then auto=on; fi
+  echo "awake with lid closed: $have"
+  echo "should be: $([ "$WANT" = 1 ] && echo on || echo off) ($WHY)"
+  echo "auto: $auto"
+}
+
+lidawake() {
+  local secs
+  mkdir -p "$STATE_DIR"
+  case "${1:-status}" in
+    auto)
+      touch "$STATE_DIR/auto"
+      tick
+      ;;
+    on)
+      secs=$(seconds "${2:-3h}")
+      echo $(($(date +%s) + secs)) >"$STATE_DIR/until"
+      tick
+      ;;
+    off)
+      rm -f "$STATE_DIR/auto" "$STATE_DIR/until"
+      tick
+      ;;
+    status) ;;
+    tick)
+      tick
+      return
+      ;;
+    *)
+      usage
+      return 1
+      ;;
+  esac
+  status
+}
+
+lidawake "$@"
