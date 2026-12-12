@@ -1,6 +1,6 @@
 // Hammerspoon 2 config (replaces Raycast): a launcher that searches commands,
-// apps and Chrome bookmarks in one list, plus direct hotkeys for the most used
-// commands.
+// apps and Chrome bookmarks in one list and opens quicklinks, plus direct
+// hotkeys for the most used commands.
 //
 // Symlinked to ~/.config/Hammerspoon2/init.js by setup/dotfiles.sh.
 // API reference: https://www.hammerspoon.org/2 (or run hs.docs.show() in the console).
@@ -167,11 +167,17 @@ function readJSON(path) {
   }
 }
 
+const chromeIcon = HSImage.fromAppBundle("com.google.Chrome", "bookmark");
+
+// Profile directory ("Default", "Profile 1") → its info, including the name
+// shown in Chrome ("dinii.jp").
+const chromeProfiles = () => readJSON(`${CHROME_DIR}/Local State`)?.profile?.info_cache ?? {};
+
 // Every profile's bookmarks. Chrome keeps local bookmarks in Bookmarks and the
 // ones saved to the Google account in AccountBookmarks, so read both. Profiles
 // come from Local State, so a new profile shows up without editing this file.
 function loadBookmarks() {
-  const profiles = readJSON(`${CHROME_DIR}/Local State`)?.profile?.info_cache ?? {};
+  const profiles = chromeProfiles();
   const items = [];
   const seen = new Set();
   for (const [dir, info] of Object.entries(profiles)) {
@@ -209,6 +215,211 @@ function openInChrome(url, profile) {
       null,
     )
     .start();
+}
+
+// --- Bringing Hammerspoon to the front ----------------------------------------
+// A dialog such as hs.ui.textPrompt gets the keyboard only while Hammerspoon is
+// the active app. macOS often refuses activate() on ourselves, but not a
+// relaunch through LaunchServices; that's a reopen, though, which shows the
+// Console unless Settings → Advanced → "When launched while running" is "Call
+// hs.onRelaunch". So relaunch only with that setting, and have hs.onRelaunch
+// ignore our own relaunch while showing the Console for any other, as the
+// default setting does.
+
+let relaunchingSelf = false;
+hs.onRelaunch = () => {
+  if (relaunchingSelf) return void (relaunchingSelf = false);
+  hs.openConsole();
+};
+
+// Resolves once Hammerspoon is the frontmost app, or has given up trying.
+async function bringHammerspoonToFront() {
+  const bundleID = hs.appinfo.bundleIdentifier;
+  const isFront = () => hs.application.frontmost()?.bundleID === bundleID;
+  if (isFront()) return;
+  const setting = await hs.task
+    .runAsync("/usr/bin/defaults", ["read", bundleID, "reopenAction"], { timeout: 5 })
+    .then((r) => r.stdout.trim(), () => null);
+  if (setting === "callback") {
+    relaunchingSelf = true;
+    // Don't swallow a later relaunch if this one never arrives.
+    hs.timer.doAfter(2, () => (relaunchingSelf = false));
+    await hs.application.launchOrFocus(bundleID);
+  } else {
+    console.error(`To type in Hammerspoon's dialogs straight away, set Settings → Advanced → "When launched while running" to "Call hs.onRelaunch"`);
+    // Only granted when Hammerspoon itself was the last app the user worked in
+    // (e.g. clicked one of its dialogs); using the launcher, a non-activating
+    // panel, doesn't count.
+    hs.application.matchingBundleID(bundleID)?.activate();
+  }
+  for (let i = 0; i < 20 && !isFront(); i++) await new Promise((r) => hs.timer.doAfter(0.05, r));
+}
+
+// --- Quicklinks ---------------------------------------------------------------
+// Like Raycast's Quicklinks: typing "<keyword> <input>" in the launcher offers a
+// URL built from the input ("pr 1234" opens that pull request). The links name
+// work URLs, so they live in ~/dotfiles-private, symlinked to QUICKLINKS_FILE;
+// without it there are none. It's re-read on every open, so edits apply without
+// a reload.
+//
+// The file is { "modes": [...], "links": [...] }. Every link opens in the Chrome
+// profile of the current mode, so the same "pr 1234" opens in the work profile
+// at work and in the personal one otherwise. A launcher command cycles through
+// the modes, and the launcher shows which one is on.
+//
+// Each mode:
+//   name      what the launcher shows, e.g. "Work"
+//   profile   the Chrome profile name as Chrome shows it
+// Without modes, links open in the default browser.
+//
+// Each link:
+//   keyword   the first word to type (case-insensitive). Links may share one,
+//             e.g. "pr 1234" and "pr <repo> 1234"
+//   name      the row shown before any input, also found by searching
+//   url       the URL; {query} is the whole input, {1}, {2}… are match's
+//             capture groups, all URL-encoded
+//   title     the row shown with input, with the same placeholders (not encoded)
+//   match     optional regex (case-insensitive) the input must match
+//   hint      optional description of the input, shown before any is typed
+//   fallback  optional URL opened when the row is chosen with no input; without
+//             one, the launcher reopens with the keyword typed in
+//   prompt    optional; true asks for the input in a dialog instead, when the
+//             row is chosen with no input. The launcher can't take text from an
+//             input method such as Japanese (Hammerspoon/Hammerspoon2#616), but
+//             the dialog's ordinary text field can
+
+const QUICKLINKS_FILE = "~/.config/Hammerspoon2/quicklinks.json";
+const QUICKLINK_MODE_KEY = "quicklinks.mode"; // in hs.userdefaults, so it survives reloads
+
+function loadQuicklinks() {
+  const file = readJSON(QUICKLINKS_FILE) ?? {};
+  const modes = (Array.isArray(file.modes) ? file.modes : []).filter((m) => {
+    if (m?.name && m?.profile) return true;
+    console.error(`Skipping quicklink mode ${JSON.stringify(m)}: needs a name and a profile`);
+    return false;
+  });
+  const links = [];
+  for (const e of Array.isArray(file.links) ? file.links : []) {
+    try {
+      if (!/^\S+$/.test(e.keyword ?? "") || !e.name || !/^https?:\/\//.test(e.url ?? "")) {
+        throw new Error("needs a one-word keyword, a name and an http(s) url");
+      }
+      links.push({ ...e, keyword: e.keyword.toLowerCase(), match: e.match ? new RegExp(e.match, "i") : null });
+    } catch (err) {
+      console.error(`Skipping quicklink ${JSON.stringify(e)}: ${err.message}`);
+    }
+  }
+  return { modes, links };
+}
+
+// The chosen mode, else the first (also when the chosen one has been removed).
+const currentQuicklinkMode = (modes) =>
+  modes.find((m) => m.name === hs.userdefaults.get(QUICKLINK_MODE_KEY)) ?? modes[0] ?? null;
+
+const nextQuicklinkMode = (modes) => modes[(modes.indexOf(currentQuicklinkMode(modes)) + 1) % modes.length] ?? null;
+
+const quicklinkModeLabel = (mode) => (mode ? `${mode.name} (${mode.profile})` : "Default browser");
+
+function switchQuicklinkMode(modes) {
+  const next = nextQuicklinkMode(modes);
+  if (!next) return void notify("quicklinks.json に modes がありません");
+  hs.userdefaults.set(QUICKLINK_MODE_KEY, next.name);
+  notify(`🔗 Quicklinks: ${quicklinkModeLabel(next)}`);
+}
+
+const fillPlaceholders = (template, input, groups, encode) =>
+  template.replace(/\{(query|\d+)\}/g, (_, key) => encode((key === "query" ? input : groups[Number(key)]) ?? ""));
+
+const quicklinkSubText = (url, mode) => `${quicklinkModeLabel(mode)} · ${url}`;
+
+// The row for a keyword before any input: asks for the input in a dialog, opens
+// the fallback, or else types the keyword into the launcher. Its id is per
+// keyword, so the row found by searching and the one offered for the typed
+// keyword are the same row.
+function quicklinkStartRow(link, mode) {
+  const usesFallback = link.fallback && !link.prompt;
+  return {
+    id: `quicklink:${link.keyword}`,
+    kind: "quicklink",
+    text: link.name,
+    subText: usesFallback
+      ? quicklinkSubText(link.fallback, mode)
+      : `${quicklinkModeLabel(mode)} · ${link.keyword} <${link.hint ?? "input"}>`,
+    image: chromeIcon,
+    url: usesFallback ? link.fallback : null,
+    profile: mode?.profile ?? null,
+    keyword: link.keyword,
+    hint: link.hint ?? "",
+    prompt: Boolean(link.prompt),
+    prefill: `${link.keyword} `,
+    textLower: link.name.toLowerCase(),
+    haystack: `${link.name} ${link.keyword} ${link.hint ?? ""}`.toLowerCase(),
+  };
+}
+
+// Rows for a query whose first word is a keyword. When nothing matches the
+// input, one disabled row lists what each link expects.
+function quicklinkRows(query, links, mode) {
+  const [, first, input = ""] = query.trim().match(/^(\S+)\s*(.*)$/) ?? [];
+  const candidates = links.filter((l) => l.keyword === first?.toLowerCase());
+  if (candidates.length === 0) return [];
+  if (!input) return [quicklinkStartRow(candidates[0], mode)];
+  const rows = [];
+  candidates.forEach((link, i) => {
+    const groups = link.match ? input.match(link.match) : [input];
+    if (!groups) return;
+    const url = fillPlaceholders(link.url, input, groups, encodeURIComponent);
+    rows.push({
+      id: `quicklink:${link.keyword}:${i}`,
+      kind: "quicklink",
+      text: fillPlaceholders(link.title ?? `${link.name}: {query}`, input, groups, String),
+      subText: quicklinkSubText(url, mode),
+      image: chromeIcon,
+      url,
+      profile: mode?.profile ?? null,
+    });
+  });
+  if (rows.length > 0) return rows;
+  return [
+    {
+      id: `quicklink:${candidates[0].keyword}:invalid`,
+      kind: "quicklink",
+      text: candidates[0].name,
+      subText: candidates.map((l) => l.hint).filter(Boolean).join(" / ") || "入力の形が違います",
+      image: chromeIcon,
+      valid: false,
+      contextMenu: false,
+    },
+  ];
+}
+
+// Asks for the input of a start row's keyword and opens the URL it makes, as if
+// "<keyword> <input>" had been typed in the launcher. onCancel runs when the
+// dialog is cancelled or left empty.
+async function promptQuicklink(row, links, mode, onCancel) {
+  await bringHammerspoonToFront();
+  hs.ui
+    .textPrompt(row.text)
+    .informativeText([row.hint, `Opens in ${quicklinkModeLabel(mode)}`].filter(Boolean).join("\n"))
+    .buttons(["Open", "Cancel"])
+    .onButton((button, text) => {
+      const input = text.trim();
+      if (button !== 0 || !input) return void onCancel?.();
+      const target = quicklinkRows(`${row.keyword} ${input}`, links, mode).find((r) => r.url);
+      if (target) openURLInProfile(target.url, target.profile);
+      else notify(`${row.text}: ${row.hint || "入力の形が違います"}`);
+    })
+    .show();
+}
+
+// Opens the URL in the Chrome profile with the given name, or in the default
+// browser when there's no profile or it can't be found.
+function openURLInProfile(url, profileName) {
+  if (!profileName) return void hs.urlevent.openURL(url);
+  const dir = Object.entries(chromeProfiles()).find(([, info]) => info.name === profileName)?.[0];
+  if (dir) return void openInChrome(url, dir);
+  notify(`Chrome のプロファイル「${profileName}」がないので既定のブラウザで開きます`);
+  hs.urlevent.openURL(url);
 }
 
 // --- Chrome tabs --------------------------------------------------------------
@@ -628,7 +839,7 @@ const KEY_LABELS = { left: "←", right: "→", return: "Return" };
 const hotkeyLabel = ([mods, key]) =>
   [...mods.map((m) => MOD_LABELS[m]), KEY_LABELS[key] ?? key.toUpperCase()].join("+");
 
-const KIND_ORDER = { command: 0, app: 1, bookmark: 2 };
+const KIND_ORDER = { command: 0, quicklink: 1, app: 2, bookmark: 3 };
 const actions = new Map();
 
 function makeChoice(kind, id, text, subText, image, searchText, run) {
@@ -664,31 +875,51 @@ const appChoices = loadApps().map((a) =>
   ),
 );
 
-const chromeIcon = HSImage.fromAppBundle("com.google.Chrome", "bookmark");
-
 let launcherChoices = [];
+let launcherModeChoices = []; // the command switching quicklink modes, if there are any
+let launcherQuicklinks = { modes: [], links: [] };
+let launcherMode = null;
 let launcherTarget = null;
 
+const LAUNCHER_PLACEHOLDER = "Search commands, apps and bookmarks";
 const launcher = hs.chooser.create();
-launcher.placeholder = "Search commands, apps and bookmarks";
-// Every space-separated word must appear (so "es prod" finds "ES Dashboard
-// Prod"); commands rank above apps above bookmarks, and within each kind a title
-// starting with the first word ranks first.
+launcher.placeholder = LAUNCHER_PLACEHOLDER;
+// A quicklink keyword as the first word puts its rows on top. Otherwise every
+// space-separated word must appear (so "es prod" finds "ES Dashboard Prod");
+// commands rank above quicklinks above apps above bookmarks, and within each
+// kind a title starting with the first word ranks first.
 function filterLauncher(query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [...commandChoices, ...appChoices];
+  if (words.length === 0) return [...commandChoices, ...launcherModeChoices, ...appChoices];
+  const top = quicklinkRows(query, launcherQuicklinks.links, launcherMode);
+  // Leave out the keyword's searchable row too, which a hint such as "3539 or
+  // ES-3539" would otherwise match.
+  const onTop = new Set(top.length > 0 ? [`quicklink:${words[0]}`, ...top.map((c) => c.id)] : []);
   const rank = (c) => KIND_ORDER[c.kind] * 2 + (c.textLower.startsWith(words[0]) ? 0 : 1);
-  return launcherChoices
-    .filter((c) => words.every((w) => c.haystack.includes(w)))
-    .sort((a, b) => rank(a) - rank(b))
-    .slice(0, 50);
+  const matches = launcherChoices
+    .filter((c) => !onTop.has(c.id) && words.every((w) => c.haystack.includes(w)))
+    .sort((a, b) => rank(a) - rank(b));
+  return [...top, ...matches].slice(0, 50);
 }
 launcher.setChoices(filterLauncher);
 // Esc (item is null) keeps the query for the next open; running something clears it.
 launcher.onSelect = (item) => {
   if (!item) return;
   launcher.query = "";
-  actions.get(item.id)?.(launcherTarget);
+  if (item.kind !== "quicklink") return void actions.get(item.id)?.(launcherTarget);
+  if (item.prompt) {
+    // Once the launcher has finished closing; cancelling goes back to the window
+    // the launcher was opened over.
+    const [target, links, mode] = [launcherTarget, launcherQuicklinks.links, launcherMode];
+    return void hs.timer.doAfter(0, () => promptQuicklink(item, links, mode, () => target?.focus()));
+  }
+  if (item.url) return void openURLInProfile(item.url, item.profile);
+  // No input and no fallback: reopen once the launcher has finished closing,
+  // with the keyword typed in.
+  hs.timer.doAfter(0, () => {
+    launcher.query = item.prefill;
+    openLauncher();
+  });
 };
 
 const LAUNCHER_WIDTH = 750;
@@ -703,7 +934,7 @@ function placeChooser(chooser, screen) {
   chooser.frame = new HSRect(f.x + (f.w - w) / 2, f.y + f.h * 0.22, w, 1);
 }
 
-// Bookmarks are re-read on every open so ones added in Chrome show up at once.
+// Bookmarks and quicklinks are re-read on every open so changes show up at once.
 function openLauncher() {
   launcherTarget = hs.window.focusedWindow();
   // The display being worked on: the focused window's, else the one under the mouse.
@@ -713,7 +944,31 @@ function openLauncher() {
       openInChrome(b.url, b.profile),
     ),
   );
-  launcherChoices = [...commandChoices, ...appChoices, ...bookmarkChoices];
+  launcherQuicklinks = loadQuicklinks();
+  const { modes, links } = launcherQuicklinks;
+  launcherMode = currentQuicklinkMode(modes);
+  // The mode leads the placeholder, so it's the first thing seen on opening.
+  launcher.placeholder = launcherMode ? `[${launcherMode.name}] ${LAUNCHER_PLACEHOLDER}` : LAUNCHER_PLACEHOLDER;
+  const next = nextQuicklinkMode(modes);
+  launcherModeChoices =
+    modes.length > 1
+      ? [
+          makeChoice(
+            "command",
+            "command:quicklink-mode",
+            `Switch Quicklinks to ${next.name}`,
+            `Now ${quicklinkModeLabel(launcherMode)}; open quicklinks in ${next.profile} instead`,
+            HSImage.fromSymbol("arrow.triangle.2.circlepath"),
+            `mode profile quicklinks ${modes.map((m) => `${m.name} ${m.profile}`).join(" ")}`,
+            () => switchQuicklinkMode(modes),
+          ),
+        ]
+      : [];
+  // One searchable row per keyword: the first link's.
+  const quicklinkChoices = links
+    .filter((l, i) => links.findIndex((x) => x.keyword === l.keyword) === i)
+    .map((l) => quicklinkStartRow(l, launcherMode));
+  launcherChoices = [...commandChoices, ...launcherModeChoices, ...quicklinkChoices, ...appChoices, ...bookmarkChoices];
   launcher.show();
 }
 
