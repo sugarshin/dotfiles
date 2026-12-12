@@ -288,12 +288,17 @@ const OP_CATEGORIES = new Set([
   "WIRELESS_ROUTER",
   "EMAIL_ACCOUNT",
 ]);
-const OP_REFRESH_AFTER_MS = 5 * 60 * 1000;
+// Each refresh asks for Touch ID once per account (op authorizes per terminal,
+// and every call from here is a new one), so refresh rarely. Reloading the
+// config refreshes at the next open.
+const OP_REFRESH_AFTER_MS = 12 * 60 * 60 * 1000;
+// Sooner when an account couldn't be listed, e.g. because Touch ID was cancelled.
+const OP_RETRY_AFTER_MS = 5 * 60 * 1000;
 const CLIPBOARD_CLEAR_AFTER = 90; // seconds, as 1Password itself does
 const opIcon = HSImage.fromAppBundle("com.1password.1password", "key");
 
 const opItemsByAccount = new Map();
-let opLoadedAt = 0;
+let opRefreshAt = 0;
 let opLoading = null;
 let opError = null;
 let opRecent = []; // items copied from this config load, newest first
@@ -335,6 +340,7 @@ function toOpChoice(account, item) {
 // Each account's items appear as soon as that account has been listed.
 function refreshOpItems() {
   if (opLoading) return;
+  let failed = false;
   opLoading = runOp(["account", "list", "--format", "json"])
     .then((accounts) =>
       Promise.all(
@@ -350,12 +356,15 @@ function refreshOpItems() {
               );
               vault.refreshChoices();
             })
-            .catch((e) => console.error(`1Password: listing ${account.url} failed: ${opErrorMessage(e)}`)),
+            .catch((e) => {
+              failed = true;
+              console.error(`1Password: listing ${account.url} failed: ${opErrorMessage(e)}`);
+            }),
         ),
       ),
     )
     .then(() => {
-      opLoadedAt = Date.now();
+      opRefreshAt = Date.now() + (failed ? OP_RETRY_AFTER_MS : OP_REFRESH_AFTER_MS);
       opError = null;
     })
     .catch((e) => {
@@ -459,7 +468,7 @@ vault.onContextMenuSelect = (item, menuItem) => {
 };
 
 function openVault(screen) {
-  if (Date.now() - opLoadedAt > OP_REFRESH_AFTER_MS) refreshOpItems();
+  if (Date.now() >= opRefreshAt) refreshOpItems();
   placeChooser(vault, screen);
   vault.show();
 }
