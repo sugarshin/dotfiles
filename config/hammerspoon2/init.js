@@ -440,8 +440,10 @@ vault.setChoices((query) => {
     .slice(0, 50);
   return [...matches, ...status];
 });
+// Like the launcher: Esc keeps the query, copying something clears it.
 vault.onSelect = (item) => {
   if (!item) return;
+  vault.query = "";
   const mods = hs.eventtap.currentModifiers();
   copyOpField(item, mods.includes("cmd") ? "otp" : mods.includes("shift") ? "username" : "password");
 };
@@ -452,6 +454,7 @@ vault.contextMenu = [
 ];
 vault.onContextMenuSelect = (item, menuItem) => {
   vault.hide();
+  vault.query = "";
   copyOpField(item, menuItem.kind);
 };
 
@@ -672,8 +675,11 @@ function filterLauncher(query) {
     .slice(0, 50);
 }
 launcher.setChoices(filterLauncher);
+// Esc (item is null) keeps the query for the next open; running something clears it.
 launcher.onSelect = (item) => {
-  if (item) actions.get(item.id)?.(launcherTarget);
+  if (!item) return;
+  launcher.query = "";
+  actions.get(item.id)?.(launcherTarget);
 };
 
 const LAUNCHER_WIDTH = 750;
