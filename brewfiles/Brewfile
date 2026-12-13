@@ -203,6 +203,8 @@ cask "keybase"
 cask "maccy"
 # Tool to control external monitor brightness & volume
 cask "monitorcontrol"
+# Interactive terminal coding agent
+cask "muse-code"
 # Reverse proxy, secure introspectable tunnels to localhost
 cask "ngrok"
 # App to write, plan, collaborate, and get organised
