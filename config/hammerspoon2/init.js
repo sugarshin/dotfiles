@@ -299,7 +299,8 @@ function renderPomodoro() {
     pomodoroIcon.setIcon(HSImage.fromSymbol(symbol));
     pomodoroSymbol = symbol;
   }
-  pomodoroIcon.title = phase === "ready" ? null : formatCountdown(pomodoroLeft());
+  // An empty string, not null: the menu bar shows null as the text "null".
+  pomodoroIcon.title = phase === "ready" ? "" : formatCountdown(pomodoroLeft());
   if (!pomodoroIcon.isVisible()) pomodoroIcon.show();
 }
 renderPomodoro();
