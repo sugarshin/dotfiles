@@ -118,6 +118,20 @@ function toggleMirroring() {
   notify(mirroringScreens.length > 0 ? "🪞 ミラーリング" : "ミラーリングできませんでした");
 }
 
+// --- External display video -----------------------------------------------------
+// bin/extdisplay does the work (see the comment there): it turns the monitor's
+// video off while the same cable keeps charging the Mac and carrying its wired
+// LAN and USB devices.
+
+const EXTDISPLAY = `${hs.fs.homeDirectory()}/dotfiles/bin/extdisplay`;
+
+function toggleExternalDisplay() {
+  hs.task
+    .runAsync(EXTDISPLAY, ["toggle"], { timeout: 30 })
+    .then((r) => notify(r.stdout.trim() === "off" ? "🌑 外部ディスプレイの映像をオフ" : "🖥️ 外部ディスプレイの映像をオン"))
+    .catch((e) => notify(`extdisplay: ${(e.stderr || e.message).trim()}`));
+}
+
 // --- Awake with the lid closed ------------------------------------------------
 // bin/lidawake does the work (see the comment there). This offers it in the
 // launcher, and shows a menu bar icon while closing the lid won't put the Mac
@@ -951,6 +965,13 @@ const COMMANDS = [
     hotkey: [MOD, "m"],
     symbol: "display.2",
     run: () => toggleMirroring(),
+  },
+  {
+    id: "toggle-external-display",
+    text: "Toggle External Display",
+    subText: "Turn video off or on; charging and LAN stay on",
+    symbol: "display",
+    run: () => toggleExternalDisplay(),
   },
   {
     id: "lidawake-auto",

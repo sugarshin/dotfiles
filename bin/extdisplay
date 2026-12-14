@@ -1,0 +1,130 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# Turns the video to external displays off and on without unplugging them. A
+# USB-C / Thunderbolt monitor that also charges the Mac and carries its USB
+# devices and wired LAN keeps doing that while its video is off: it shows "no
+# signal" and goes to sleep, and windows move to the built-in display. Audio
+# played through the monitor stops too, since it travels with the video.
+#
+# macOS has no setting or public API for this. It uses SkyLight's private
+# SLSConfigureDisplayEnabled, as display utilities such as BetterDisplay do, so
+# a macOS update may break it. Checked on macOS 27.2 (M3 Max, Dell U3225QE).
+# A display that is off comes back at logout; replugging its cable should also
+# bring it back.
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/extdisplay"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: extdisplay off       turn the external displays' video off
+       extdisplay on        turn it back on
+       extdisplay toggle    off if any is on, otherwise on; prints the new state
+       extdisplay [status]  print on, off or none
+EOF
+}
+
+extdisplay() {
+  local action="${1:-status}"
+  case "$action" in
+    on | off | toggle | status) ;;
+    *)
+      usage
+      return 1
+      ;;
+  esac
+  mkdir -p "$STATE_DIR"
+  # Interpreted on each run: it takes about 0.3 seconds, and needs no build step.
+  /usr/bin/swift - "$action" "$STATE_DIR/off" <<'SWIFT'
+import CoreGraphics
+import Foundation
+
+func fail(_ message: String) -> Never {
+  FileHandle.standardError.write(Data("extdisplay: \(message)\n".utf8))
+  exit(1)
+}
+
+typealias ConfigureEnabled = @convention(c) (CGDisplayConfigRef?, CGDirectDisplayID, Bool) -> CGError
+guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+  let symbol = dlsym(skyLight, "SLSConfigureDisplayEnabled")
+else { fail("this macOS has no SLSConfigureDisplayEnabled") }
+let configureEnabled = unsafeBitCast(symbol, to: ConfigureEnabled.self)
+
+func onlineDisplays() -> [CGDirectDisplayID] {
+  var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+  var count: UInt32 = 0
+  CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count)
+  return Array(ids.prefix(Int(count)))
+}
+
+func setEnabled(_ displays: [CGDirectDisplayID], _ enabled: Bool) {
+  var config: CGDisplayConfigRef?
+  guard CGBeginDisplayConfiguration(&config) == .success else { fail("could not start a display configuration") }
+  for id in displays {
+    let error = configureEnabled(config, id, enabled)
+    guard error == .success else {
+      CGCancelDisplayConfiguration(config)
+      fail("could not turn display \(id) \(enabled ? "on" : "off") (CGError \(error.rawValue))")
+    }
+  }
+  // For the session only, so logging out brings every display back.
+  let error = CGCompleteDisplayConfiguration(config, .forSession)
+  guard error == .success else { fail("could not apply the display configuration (CGError \(error.rawValue))") }
+}
+
+// A display that is off drops out of the online list, so the ones this turned
+// off are recorded, to find them again from the next run.
+let statePath = CommandLine.arguments[2]
+let recorded = ((try? String(contentsOfFile: statePath, encoding: .utf8)) ?? "")
+  .split(separator: "\n").compactMap { CGDirectDisplayID($0) }
+let online = onlineDisplays()
+let externals = online.filter { CGDisplayIsBuiltin($0) == 0 }
+let off = recorded.filter { !online.contains($0) }
+
+func record(_ displays: [CGDirectDisplayID]) {
+  let text = displays.map(String.init).joined(separator: "\n")
+  do { try text.write(toFile: statePath, atomically: true, encoding: .utf8) } catch { fail("could not write \(statePath): \(error)") }
+}
+
+var action = CommandLine.arguments[1]
+if action == "status" {
+  print(!off.isEmpty ? "off" : externals.isEmpty ? "none" : "on")
+  exit(0)
+}
+if action == "toggle" { action = off.isEmpty ? "off" : "on" }
+
+if action == "off" {
+  guard !externals.isEmpty || !off.isEmpty else { fail("no external display is connected") }
+  if !externals.isEmpty {
+    // With the lid closed the built-in display is off as well, and turning the
+    // external ones off would leave the Mac with no screen at all.
+    guard online.contains(where: { CGDisplayIsBuiltin($0) != 0 && CGDisplayIsActive($0) != 0 }) else {
+      fail("the built-in display is off (lid closed?), so there would be no screen left")
+    }
+    record(off + externals)
+    setEnabled(externals, false)
+  }
+} else {
+  guard !off.isEmpty || !externals.isEmpty else { fail("no external display is connected") }
+  // One at a time: a recorded display that has since been unplugged can't be
+  // turned on, and shouldn't stop the others.
+  let failed = off.filter { id in
+    var config: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&config) == .success else { return true }
+    guard configureEnabled(config, id, true) == .success else {
+      CGCancelDisplayConfiguration(config)
+      return true
+    }
+    return CGCompleteDisplayConfiguration(config, .forSession) != .success
+  }
+  record([])
+  if !failed.isEmpty && failed.count == off.count && externals.isEmpty {
+    fail("could not turn display \(failed.map(String.init).joined(separator: ", ")) back on; replug its cable")
+  }
+}
+print(action)
+SWIFT
+}
+
+extdisplay "$@"
