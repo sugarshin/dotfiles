@@ -98,6 +98,10 @@ add_symlink "config/atuin/config.toml" "${HOME}/.config/atuin/config.toml"
 # File symlink, not the directory: Hammerspoon 2's first-run onboarding copies
 # bundle.js and package.json next to init.js, and those don't belong in this repo.
 add_symlink "config/hammerspoon2/init.js" "${HOME}/.config/Hammerspoon2/init.js"
+# The modules init.js loads, linked as a directory: Hammerspoon 2 resolves
+# require("./...") against ~/.config/Hammerspoon2, not the symlink's target. Not
+# lib/, where that bundle.js writes the npm packages it bundles.
+add_symlink "config/hammerspoon2/modules" "${HOME}/.config/Hammerspoon2/modules"
 # Directory symlink: Rex resolves require() relative to the config directory, so
 # linking the directory keeps any split-out Lua modules inside this repo too.
 add_symlink "config/rex" "${HOME}/.config/rex"
