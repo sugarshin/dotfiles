@@ -104,6 +104,10 @@ defaults write com.google.Chrome NSUserKeyEquivalents -dict-add "垂直タブを
 defaults write app.monitorcontrol.MonitorControl startupAction -int 2
 # Volume keys step by 1% instead of 1/16 (6.25%); Option+Shift+volume flips back to the coarse step.
 defaults write app.monitorcontrol.MonitorControl useFineScaleVolume -bool true
+# Brightness keys adjust the display holding the focused window, so switching windows from
+# the keyboard also switches the target. The default (unset) follows the mouse pointer, which
+# a keyboard window switch leaves behind.
+defaults write app.monitorcontrol.MonitorControl multiKeyboardBrightness -int 2
 
 # Apply. Keyboard shortcuts reload without logging out; Dock and Finder restart. Trackpad,
 # input and menu bar settings take effect at the next login.
