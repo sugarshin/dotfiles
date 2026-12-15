@@ -142,6 +142,8 @@ brew "zoxide"
 brew "zsh"
 # Sentry command-line tool for error monitoring and debugging
 brew "getsentry/tools/sentry", trusted: true
+# Packer
+brew "hashicorp/tap/packer", trusted: true
 # Rust Token Killer - High-performance CLI proxy to minimize LLM token consumption
 brew "rtk-ai/tap/rtk", trusted: true
 # Password manager that keeps all passwords secure behind one password
@@ -164,6 +166,8 @@ cask "bettertouchtool"
 cask "brave-browser"
 # Anthropic's official Claude AI desktop app
 cask "claude"
+# Anthropic's AI agent desktop app
+cask "claude-duet"
 # Ghostty-based terminal with vertical tabs and notifications for AI coding agents
 cask "cmux"
 # OpenAI's coding agent that runs in your terminal
