@@ -1,0 +1,686 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# Disposable Windows 11 ARM64 VMs on VMware Fusion, for checking how software behaves on Windows.
+#
+# `winvm build` has Packer install Windows from the ISO into a golden image (winvm/windows11-arm64.pkr.hcl),
+# update it, and seal it with sysprep. `winvm new` makes a linked clone of the newest golden: the clone reads
+# the golden's disk and stores only its own changes, so it is ready in a few minutes and takes a few GB. Once
+# it has booted and its WinGet profiles are installed, it gets a "clean" snapshot that `winvm reset` returns to.
+#
+# Lifetimes: a golden older than WINVM_GOLDEN_MAX_DAYS makes no new VMs, and `winvm ls` flags linked clones
+# older than WINVM_CLONE_MAX_DAYS. That keeps the VMs patched, and keeps a 90-day evaluation edition from
+# expiring under a VM (35 + 30 < 90). A golden stays until no VM reads through it; `winvm gc` deletes it then.
+#
+# Everything lives in WINVM_HOME. The guest passwords and SSH key are generated in its .secrets (mode 600):
+# they only open these VMs, which sit on Fusion's NAT network.
+
+WINVM_HOME="${WINVM_HOME:-$HOME/VMs/winvm}"
+WINVM_SRC="${DOTFILES:-$HOME/dotfiles}/winvm"
+GOLDEN_MAX_DAYS="${WINVM_GOLDEN_MAX_DAYS:-35}"
+CLONE_MAX_DAYS="${WINVM_CLONE_MAX_DAYS:-30}"
+# 4 vCPUs and 8 GB each: two leave enough of a 36 GB Mac for everything else
+MAX_RUNNING="${WINVM_MAX_RUNNING:-2}"
+DISK_BUDGET_GB="${WINVM_DISK_BUDGET_GB:-200}"
+FUSION_APP="/Applications/VMware Fusion.app"
+ISO_PAGE="https://www.microsoft.com/software-download/windows11arm64"
+SECRETS="$WINVM_HOME/.secrets"
+# user_name in winvm/windows11-arm64.pkr.hcl
+GUEST_USER=winvm
+# Fusion's NAT network (network = "nat" in the template)
+LEASES=/var/db/vmware/vmnet-dhcpd-vmnet8.leases
+SSH_OPTS=(-i "$SECRETS/id_ed25519" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR -o ConnectTimeout=5)
+
+usage() {
+  cat >&2 <<'EOF'
+usage: winvm build [--vars NAME] [--skip-update] [--gui] [--keep-on-error]
+                    build a golden image from winvm/vars/NAME.pkrvars.hcl (default ja-pro)
+       winvm new NAME [--profile PROFILE]... [--full] [--headless]
+                    clone the newest golden, boot it, apply winvm/profiles/PROFILE.dsc.yaml,
+                    and snapshot it as "clean"; --full copies the golden's disk instead of sharing it
+       winvm ls     VMs and goldens, with their age, size and what needs doing
+       winvm start NAME [--headless]   boot or resume NAME and open its window
+       winvm stop NAME [--hard]
+       winvm suspend NAME
+       winvm ssh NAME [COMMAND...]     PowerShell in NAME over SSH, as an administrator
+       winvm snap NAME LABEL [--live]  snapshot NAME; a running VM is shut down for it and booted
+                                       again, unless --live (the snapshot then holds its 8 GB of memory)
+       winvm reset NAME [LABEL] [--headless]   revert NAME to LABEL (default clean) and boot it
+       winvm rm NAME [-f]
+       winvm gc [-n] [-f]   delete old goldens no VM uses, ISOs no vars file names, and old logs
+EOF
+}
+
+die() {
+  echo "winvm: $*" >&2
+  exit 1
+}
+
+note() {
+  echo "==> $*" >&2
+}
+
+confirm() {
+  local answer
+  [ -t 0 ] || die "not a terminal; pass -f to go ahead without asking"
+  read -r -p "$1 [y/N] " answer
+  [[ "$answer" =~ ^[yY] ]] || exit 1
+}
+
+vmrun() {
+  [ -x "$FUSION_APP/Contents/Public/vmrun" ] || die "VMware Fusion is not installed in $FUSION_APP"
+  # Drop the debug line `vmrun start` prints; pipefail keeps vmrun's exit status
+  "$FUSION_APP/Contents/Public/vmrun" -T fusion "$@" | sed '/ServiceImpl_Opener: PID/d'
+}
+
+running_vmxs() {
+  vmrun list | sed 1d
+}
+
+vm_dir() {
+  echo "$WINVM_HOME/clones/$1.vmwarevm"
+}
+
+vm_vmx() {
+  echo "$WINVM_HOME/clones/$1.vmwarevm/$1.vmx"
+}
+
+vm_names() {
+  local dir
+  for dir in "$WINVM_HOME"/clones/*.vmwarevm; do
+    [ -d "$dir" ] || continue
+    dir="${dir##*/}"
+    echo "${dir%.vmwarevm}"
+  done
+}
+
+require_vm() {
+  [ -n "${1:-}" ] || {
+    usage
+    exit 1
+  }
+  [ -f "$(vm_vmx "$1")" ] || die "no VM named $1 (see winvm ls)"
+}
+
+# running, suspended or off. Pass the output of running_vmxs to save a vmrun call per VM.
+vm_state() {
+  local vmx running
+  vmx="$(vm_vmx "$1")"
+  if [ $# -ge 2 ]; then running="$2"; else running="$(running_vmxs)"; fi
+  if grep -qxF "$vmx" <<<"$running"; then
+    echo running
+  elif grep -qiE '^checkpoint\.vmState = ".+"' "$vmx"; then
+    echo suspended
+  else
+    echo off
+  fi
+}
+
+# The golden a linked clone reads through: its base disk names the golden's disk in parentFileNameHint.
+# A full clone has no such disk, and prints nothing.
+vm_parent() {
+  local disk hint
+  for disk in "$(vm_dir "$1")"/*.vmdk; do
+    [ -f "$disk" ] || continue
+    hint="$(head -c 4096 "$disk" | LC_ALL=C grep -a -o 'parentFileNameHint="[^"]*/golden/[^"]*"' || true)"
+    if [ -n "$hint" ]; then
+      hint="${hint#*/golden/}"
+      echo "${hint%%/*}"
+      return
+    fi
+  done
+}
+
+snapshots() {
+  vmrun listSnapshots "$(vm_vmx "$1")" | sed 1d
+}
+
+golden_names() {
+  local dir
+  for dir in "$WINVM_HOME"/golden/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    echo "${dir##*/}"
+  done
+}
+
+golden_vmx() {
+  find "$WINVM_HOME/golden/$1/" -maxdepth 1 -name '*.vmx' | head -1
+}
+
+current_golden() {
+  readlink "$WINVM_HOME/golden/current" || true
+}
+
+# sealed (ready to clone), building (Packer is running it), or failed (no sealed snapshot, left by
+# --keep-on-error or an interrupted build). Pass the output of running_vmxs.
+golden_state() {
+  local vmx
+  vmx="$(golden_vmx "$1")"
+  if [ -n "$vmx" ] && grep -qxF "$vmx" <<<"$2"; then
+    echo building
+  elif grep -qs '^snapshot[0-9]*\.displayName = "sealed"$' "$WINVM_HOME/golden/$1"/*.vmsd; then
+    echo sealed
+  else
+    echo failed
+  fi
+}
+
+# Whole days since PATH was created
+age_days() {
+  echo $((($(date +%s) - $(stat -f %B "$1")) / 86400))
+}
+
+disk_used_gb() {
+  du -sk "$WINVM_HOME" | awk '{ printf "%d", $1 / 1048576 }'
+}
+
+disk_free_gb() {
+  df -k "$WINVM_HOME" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'
+}
+
+check_disk() {
+  local used
+  used="$(disk_used_gb)"
+  [ "$used" -le "$DISK_BUDGET_GB" ] ||
+    echo "winvm: warning: $WINVM_HOME holds $used GB, over its $DISK_BUDGET_GB GB budget (see winvm ls, rm, gc)" >&2
+}
+
+check_capacity() {
+  local running
+  running="$(running_vmxs | grep -c . || true)"
+  [ "$running" -lt "$MAX_RUNNING" ] ||
+    die "$running VMs are running and the limit is $MAX_RUNNING (WINVM_MAX_RUNNING); stop or suspend one first"
+}
+
+ensure_home() {
+  mkdir -p "$WINVM_HOME"/{iso,golden,clones,logs}
+  # Everything here can be rebuilt from the ISO, so keep its tens of GB out of Time Machine. The exclusion
+  # is stored on the folder itself.
+  if ! tmutil isexcluded "$WINVM_HOME" | grep -q '^\[Excluded\]'; then
+    tmutil addexclusion "$WINVM_HOME"
+  fi
+}
+
+ensure_secrets() {
+  local name
+  mkdir -p "$SECRETS"
+  chmod 700 "$SECRETS"
+  for name in admin-password user-password; do
+    # Upper and lower case, digits and a symbol for Windows' password rules; nothing XML would need escaped
+    [ -f "$SECRETS/$name" ] || printf '%sAa1-' "$(openssl rand -hex 12)" >"$SECRETS/$name"
+  done
+  [ -f "$SECRETS/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C winvm -f "$SECRETS/id_ed25519"
+  chmod 600 "$SECRETS"/*
+}
+
+# The address NAME leased from Fusion's NAT DHCP server, by its MAC address. VMware Tools need not be running:
+# `vmrun getGuestIPAddress` can report them stopped for good after the guest restarts itself, and with -wait
+# it never returns when the guest has no network. Only an unexpired lease counts, since until it ends the
+# server gives that address to no other VM (and every VM here accepts the same SSH key).
+lease_ip() {
+  local mac
+  mac="$(awk -F' = ' 'tolower($1) == "ethernet0.generatedaddress" { gsub(/"/, "", $2); print tolower($2) }' "$(vm_vmx "$1")")"
+  [ -n "$mac" ] || return 0
+  [ -r "$LEASES" ] || die "cannot read $LEASES (Fusion's NAT DHCP leases)"
+  awk -v mac="$mac;" -v now="$(date -u '+%Y/%m/%d %H:%M:%S')" '
+    $1 == "lease" { ip = $2 }
+    $1 == "ends" { ends = $3 " " $4; sub(/;$/, "", ends) }
+    $1 == "hardware" && tolower($3) == mac && ends > now { found = ip }
+    END { if (found) print found }' "$LEASES"
+}
+
+# NAME's address once its SSH server accepts connections
+guest_ip() {
+  local name="$1" seconds="$2" deadline ip waiting=false
+  deadline=$(($(date +%s) + seconds))
+  while :; do
+    ip="$(lease_ip "$name")"
+    if [ -n "$ip" ] && nc -z -G 2 "$ip" 22 2>/dev/null; then
+      echo "$ip"
+      return
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || die "$name does not answer on SSH after $seconds s${ip:+ (address $ip)}"
+    # Windows can take a few minutes to boot, longer when it finishes installing updates
+    [ "$waiting" = true ] || note "waiting for $name to boot"
+    waiting=true
+    sleep 3
+  done
+}
+
+# Run PowerShell in NAME, or open a session when no command is given. Command output is switched to UTF-8:
+# the console code page (CP932 on ja-JP) garbles it on the way out.
+# shellcheck disable=SC2029 # the command line is put together here on purpose
+guest() {
+  local name="$1" ip
+  shift
+  ip="$(guest_ip "$name" 600)"
+  if [ $# -eq 0 ]; then
+    ssh "${SSH_OPTS[@]}" "$GUEST_USER@$ip"
+  else
+    ssh "${SSH_OPTS[@]}" "$GUEST_USER@$ip" "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $*"
+  fi
+}
+
+# Retry a guest command until it succeeds
+wait_guest() {
+  local name="$1" seconds="$2" what="$3" command="$4" deadline
+  deadline=$(($(date +%s) + seconds))
+  until guest "$name" "$command" >/dev/null 2>&1; do
+    [ "$(date +%s)" -lt "$deadline" ] || die "$name: $what is not ready after $seconds s"
+    sleep 5
+  done
+}
+
+apply_profile() {
+  local name="$1" profile="$2" ip
+  ip="$(guest_ip "$name" 600)"
+  # Relative to the user's home in the guest
+  scp -q "${SSH_OPTS[@]}" "$WINVM_SRC/profiles/$profile.dsc.yaml" "$GUEST_USER@$ip:winvm-$profile.dsc.yaml"
+  guest "$name" "winget configure --file \$HOME\\winvm-$profile.dsc.yaml --accept-configuration-agreements" \
+    "--disable-interactivity; exit \$LASTEXITCODE"
+}
+
+# Shut the guest down and wait until Fusion has powered the VM off
+power_off() {
+  local name="$1" vmx deadline
+  vmx="$(vm_vmx "$name")"
+  vmrun stop "$vmx" soft
+  deadline=$(($(date +%s) + 300))
+  while [ "$(vm_state "$name")" = running ]; do
+    [ "$(date +%s)" -lt "$deadline" ] || die "$name did not power off in 300 s; try winvm stop $name --hard"
+    sleep 2
+  done
+}
+
+# True if NAME runs without a window: started by `vmrun start nogui`, its vmware-vmx says name=vmrun
+# (one that Fusion started says name=VMware Fusion)
+runs_headless() {
+  pgrep -lf vmware-vmx | grep -F -- "$(vm_vmx "$1")" | grep -q 'name=vmrun;'
+}
+
+# Power on or resume NAME, in a Fusion window unless headless. A VM that is running already gets its window.
+boot() {
+  local name="$1" headless="$2" vmx
+  vmx="$(vm_vmx "$name")"
+  if [ "$(vm_state "$name")" = running ]; then
+    [ "$headless" = true ] && return
+    if ! runs_headless "$name"; then
+      open -a "$FUSION_APP" "$vmx"
+      return
+    fi
+    # Fusion cannot show a VM that vmrun started without a window: suspend it and resume it in one
+    note "$name runs headless; suspending it to resume in a Fusion window"
+    vmrun suspend "$vmx"
+    vmrun start "$vmx" gui
+    return
+  fi
+  check_capacity
+  if [ "$headless" = true ]; then
+    vmrun start "$vmx" nogui
+  else
+    vmrun start "$vmx" gui
+  fi
+}
+
+# Fusion ships the ARM64 guest drivers in a zip; take out vmxnet3 (network) for Windows Setup
+extract_drivers() {
+  local dest="$1" zip inf
+  zip="$(find "$FUSION_APP/Contents/Library/isoimages" -iname 'drivers*arm64*.zip' | head -1)"
+  [ -n "$zip" ] || die "no drivers-arm64.zip in $FUSION_APP"
+  inf="$(unzip -Z1 "$zip" | grep -iE 'vmxnet3/.*ARM64/vmxnet3\.inf$' | head -1)"
+  [ -n "$inf" ] || die "no vmxnet3 ARM64 driver in $zip"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  unzip -jo -q "$zip" "$(dirname "$inf")/*" -d "$dest"
+}
+
+cmd_build() {
+  local vars=ja-pro update=true headless=true on_error=cleanup
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --vars)
+        vars="${2:?--vars needs a name}"
+        shift
+        ;;
+      --skip-update) update=false ;;
+      --gui) headless=false ;;
+      --keep-on-error) on_error=abort ;;
+      *)
+        usage
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  local var_file="$WINVM_SRC/vars/$vars.pkrvars.hcl" iso
+  [ -f "$var_file" ] || die "no such vars file: $var_file"
+  iso="$WINVM_HOME/iso/$(sed -n 's/^iso_file *= *"\(.*\)"$/\1/p' "$var_file")"
+  [ -f "$iso" ] || die "no ISO at $iso; download the Arm64 ISO from $ISO_PAGE and save it under that name"
+  command -v packer >/dev/null || die "packer is not installed (brew bundle installs it)"
+  # Windows PowerShell 5.1 reads a BOM-less script in the system code page (CP932 on ja-JP), where a
+  # non-ASCII byte can swallow the line break after it
+  if LC_ALL=C grep -n "$(printf '[\200-\377]')" "$WINVM_SRC"/boot/*.ps1 "$WINVM_SRC"/scripts/*.ps1 >&2; then
+    die "non-ASCII characters in the scripts above"
+  fi
+  ensure_home
+  local free
+  free="$(disk_free_gb)"
+  [ "$free" -ge 80 ] || die "only $free GB free on the disk; a build needs about 80 GB while it runs"
+  check_capacity
+  check_disk
+  ensure_secrets
+
+  local generation output drivers log started
+  generation="$vars-$(date +%Y%m%d-%H%M)"
+  output="$WINVM_HOME/golden/$generation"
+  drivers="$WINVM_HOME/build/drivers"
+  log="$WINVM_HOME/logs/build-$generation.log"
+  extract_drivers "$drivers"
+
+  export PACKER_CACHE_DIR="$WINVM_HOME/packer_cache" PACKER_LOG=1 PACKER_LOG_PATH="$log"
+  PKR_VAR_admin_password="$(cat "$SECRETS/admin-password")"
+  PKR_VAR_user_password="$(cat "$SECRETS/user-password")"
+  export PKR_VAR_admin_password PKR_VAR_user_password
+
+  note "building $generation (debug log: $log)"
+  started="$(date +%s)"
+  packer init "$WINVM_SRC" >/dev/null
+  packer build -on-error="$on_error" -var-file="$var_file" \
+    -var "iso_directory=$WINVM_HOME/iso" \
+    -var "output_directory=$output" \
+    -var "drivers_directory=$drivers" \
+    -var "ssh_public_key=$(cat "$SECRETS/id_ed25519.pub")" \
+    -var "headless=$headless" \
+    -var "windows_update=$update" \
+    "$WINVM_SRC"
+  ln -sfn "$generation" "$WINVM_HOME/golden/current"
+  rm -rf "$WINVM_HOME/build"
+  note "built $generation in $((($(date +%s) - started) / 60)) min, $(du -sh "$output" | awk '{print $1}')"
+  note "new VMs clone it from now on; older goldens stay until no VM uses them (winvm gc)"
+}
+
+cmd_new() {
+  local name="" kind=linked headless=false profiles=() profile
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --profile)
+        profiles+=("${2:?--profile needs a name}")
+        shift
+        ;;
+      --full) kind=full ;;
+      --headless) headless=true ;;
+      -* | "")
+        usage
+        exit 1
+        ;;
+      *)
+        [ -z "$name" ] || {
+          usage
+          exit 1
+        }
+        name="$1"
+        ;;
+    esac
+    shift
+  done
+  [ -n "$name" ] || {
+    usage
+    exit 1
+  }
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,29}$ ]] || die "bad name $name: up to 30 lowercase letters, digits and -"
+  [ ! -e "$(vm_dir "$name")" ] || die "$name exists already"
+  # bash 3.2 treats an empty "${array[@]}" as unset under set -u
+  for profile in ${profiles[@]+"${profiles[@]}"}; do
+    [ -f "$WINVM_SRC/profiles/$profile.dsc.yaml" ] || die "no profile $WINVM_SRC/profiles/$profile.dsc.yaml"
+  done
+
+  local generation age
+  generation="$(current_golden)"
+  [ -n "$generation" ] || die "no golden image yet; run winvm build"
+  age="$(age_days "$WINVM_HOME/golden/$generation")"
+  [ "$age" -le "$GOLDEN_MAX_DAYS" ] ||
+    die "golden $generation is $age days old, past $GOLDEN_MAX_DAYS (WINVM_GOLDEN_MAX_DAYS); run winvm build"
+  check_capacity
+  check_disk
+  ensure_secrets
+
+  local dir vmx started
+  dir="$(vm_dir "$name")"
+  vmx="$(vm_vmx "$name")"
+  started="$(date +%s)"
+  note "cloning $generation into $name ($kind clone)"
+  vmrun clone "$(golden_vmx "$generation")" "$vmx" "$kind" -snapshot=sealed -cloneName="$name"
+  echo "$generation" >"$dir/winvm-golden"
+  vmrun start "$vmx" nogui
+  note "first boot: specialize, OOBE and the first logon"
+  guest_ip "$name" 900 >/dev/null
+  wait_guest "$name" 600 SSH 'exit 0'
+  # winget shows up a minute or two after the first logon, when App Installer is registered for the user
+  note "waiting for winget"
+  wait_guest "$name" 600 winget 'winget --version'
+  if [ ${#profiles[@]} -gt 0 ]; then
+    # winget configure needs its components from the Store first. Over SSH, --enable installs them and
+    # still ends with E_ABORT (0x80004004), so its status says nothing; the configure run's does.
+    note "enabling winget configure"
+    guest "$name" 'winget configure --enable' >/dev/null 2>&1 || true
+  fi
+  for profile in ${profiles[@]+"${profiles[@]}"}; do
+    note "applying profile $profile"
+    apply_profile "$name" "$profile"
+  done
+  # A snapshot of a running VM also saves its 8 GB of memory
+  note "shutting down for the clean snapshot"
+  power_off "$name"
+  vmrun snapshot "$vmx" clean
+  boot "$name" "$headless"
+  note "$name is ready after $((($(date +%s) - started) / 60)) min: winvm ssh $name, winvm reset $name, winvm rm $name"
+}
+
+cmd_ls() {
+  local running current parents="" name state golden kind days note
+  running="$(running_vmxs)"
+  current="$(current_golden)"
+
+  printf '%-16s %-9s %-6s %-28s %4s %6s  %-16s %s\n' VM STATE KIND GOLDEN DAYS SIZE SNAPSHOTS NOTE
+  for name in $(vm_names); do
+    state="$(vm_state "$name" "$running")"
+    golden="$(vm_parent "$name")"
+    days="$(age_days "$(vm_dir "$name")")"
+    note=""
+    if [ -n "$golden" ]; then
+      kind=linked
+      parents+="$golden"$'\n'
+      if [ "$days" -gt "$CLONE_MAX_DAYS" ]; then
+        note="past $CLONE_MAX_DAYS days: winvm rm $name"
+      elif [ "$days" -gt $((CLONE_MAX_DAYS - 5)) ]; then
+        note="$((CLONE_MAX_DAYS - days)) days left"
+      fi
+    else
+      kind=full
+      golden="$(cat "$(vm_dir "$name")/winvm-golden" 2>/dev/null || echo -)"
+    fi
+    printf '%-16s %-9s %-6s %-28s %4s %6s  %-16s %s\n' "$name" "$state" "$kind" "$golden" "$days" \
+      "$(du -sh "$(vm_dir "$name")" | cut -f1)" "$(snapshots "$name" | paste -sd, -)" "$note"
+  done
+
+  printf '\n%-28s %4s %6s %4s  %s\n' GOLDEN DAYS SIZE VMS NOTE
+  for golden in $(golden_names); do
+    days="$(age_days "$WINVM_HOME/golden/$golden")"
+    case "$(golden_state "$golden" "$running")" in
+      building) note="being built" ;;
+      failed) note="failed build: winvm gc deletes it" ;;
+      *)
+        if [ "$golden" = "$current" ] && [ "$days" -gt "$GOLDEN_MAX_DAYS" ]; then
+          note="current, too old for new VMs: winvm build"
+        elif [ "$golden" = "$current" ]; then
+          note="current"
+        elif ! grep -qxF "$golden" <<<"$parents"; then
+          note="unused: winvm gc deletes it"
+        else
+          note=""
+        fi
+        ;;
+    esac
+    printf '%-28s %4s %6s %4s  %s\n' "$golden" "$days" "$(du -sh "$WINVM_HOME/golden/$golden" | cut -f1)" \
+      "$(grep -cxF "$golden" <<<"$parents" || true)" "$note"
+  done
+
+  printf '\n%s: %s of %s GB budget, %s GB free on disk; %s of %s VMs running\n' "$WINVM_HOME" \
+    "$(disk_used_gb)" "$DISK_BUDGET_GB" "$(disk_free_gb)" "$(grep -c . <<<"$running" || true)" "$MAX_RUNNING"
+}
+
+cmd_start() {
+  local name="" headless=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --headless) headless=true ;;
+      *) name="$1" ;;
+    esac
+    shift
+  done
+  require_vm "$name"
+  boot "$name" "$headless"
+}
+
+cmd_stop() {
+  local name="${1:-}" mode=soft
+  require_vm "$name"
+  [ "${2:-}" != --hard ] || mode=hard
+  [ "$(vm_state "$name")" = running ] || die "$name is not running"
+  if [ "$mode" = soft ]; then
+    power_off "$name"
+  else
+    vmrun stop "$(vm_vmx "$name")" hard
+  fi
+}
+
+cmd_suspend() {
+  require_vm "${1:-}"
+  [ "$(vm_state "$1")" = running ] || die "$1 is not running"
+  vmrun suspend "$(vm_vmx "$1")"
+}
+
+cmd_ssh() {
+  require_vm "${1:-}"
+  [ "$(vm_state "$1")" = running ] || die "$1 is not running (winvm start $1)"
+  guest "$@"
+}
+
+cmd_snap() {
+  local name="${1:-}" label="${2:-}" vmx
+  require_vm "$name"
+  [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || die "give a snapshot label of letters, digits, ., _ and -"
+  ! snapshots "$name" | grep -qxF "$label" || die "$name has a snapshot named $label already"
+  vmx="$(vm_vmx "$name")"
+  if [ "$(vm_state "$name")" = running ] && [ "${3:-}" != --live ]; then
+    note "shutting $name down for the snapshot (--live keeps it running and saves its memory as well)"
+    power_off "$name"
+    vmrun snapshot "$vmx" "$label"
+    boot "$name" true
+  else
+    vmrun snapshot "$vmx" "$label"
+  fi
+}
+
+cmd_reset() {
+  local name="" label=clean headless=false args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --headless) headless=true ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  name="${args[0]:-}"
+  label="${args[1]:-clean}"
+  require_vm "$name"
+  snapshots "$name" | grep -qxF "$label" || die "$name has no snapshot named $label"
+  vmrun revertToSnapshot "$(vm_vmx "$name")" "$label"
+  # A snapshot taken powered off reverts to off, and one taken live to suspended; boot handles both
+  boot "$name" "$headless"
+}
+
+cmd_rm() {
+  local name="${1:-}"
+  require_vm "$name"
+  [ "${2:-}" = -f ] || confirm "delete $name and its snapshots?"
+  [ "$(vm_state "$name")" != running ] || vmrun stop "$(vm_vmx "$name")" hard
+  vmrun deleteVM "$(vm_vmx "$name")"
+  rm -rf "$(vm_dir "$name")"
+  note "deleted $name"
+}
+
+cmd_gc() {
+  local dry_run=false force=false current running parents golden iso name targets=() target
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n) dry_run=true ;;
+      -f) force=true ;;
+      *)
+        usage
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  current="$(current_golden)"
+  running="$(running_vmxs)"
+  parents="$(for name in $(vm_names); do vm_parent "$name"; done)"
+  for golden in $(golden_names); do
+    [ "$golden" != "$current" ] && [ "$(golden_state "$golden" "$running")" != building ] || continue
+    grep -qxF "$golden" <<<"$parents" || targets+=("$WINVM_HOME/golden/$golden")
+  done
+  for iso in "$WINVM_HOME"/iso/*.iso; do
+    [ -f "$iso" ] || continue
+    grep -qF "\"${iso##*/}\"" "$WINVM_SRC"/vars/*.pkrvars.hcl || targets+=("$iso")
+  done
+  while IFS= read -r target; do
+    targets+=("$target")
+  done < <(find "$WINVM_HOME/logs" -type f -mtime +90)
+
+  [ ${#targets[@]} -gt 0 ] || {
+    note "nothing to delete"
+    return
+  }
+  du -sh "${targets[@]}"
+  [ "$dry_run" = false ] || return 0
+  [ "$force" = true ] || confirm "delete these?"
+  for target in "${targets[@]}"; do
+    case "$target" in
+      # Best effort, to drop it from Fusion's library: vmrun refused a former linked-clone parent with
+      # "Insufficient permissions". rm -rf below is what deletes it.
+      "$WINVM_HOME"/golden/*) vmrun deleteVM "$(golden_vmx "${target##*/}")" >/dev/null 2>&1 || true ;;
+    esac
+    rm -rf "$target"
+  done
+  note "deleted ${#targets[@]} item(s)"
+}
+
+winvm() {
+  local command="${1:-help}"
+  [ $# -eq 0 ] || shift
+  case "$command" in
+    build) cmd_build "$@" ;;
+    new) cmd_new "$@" ;;
+    ls) cmd_ls "$@" ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    suspend) cmd_suspend "$@" ;;
+    ssh) cmd_ssh "$@" ;;
+    snap) cmd_snap "$@" ;;
+    reset) cmd_reset "$@" ;;
+    rm) cmd_rm "$@" ;;
+    gc) cmd_gc "$@" ;;
+    help | -h | --help) usage ;;
+    *)
+      usage
+      return 1
+      ;;
+  esac
+}
+
+winvm "$@"
