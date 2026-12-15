@@ -108,6 +108,12 @@ defaults write app.monitorcontrol.MonitorControl useFineScaleVolume -bool true
 # the keyboard also switches the target. The default (unset) follows the mouse pointer, which
 # a keyboard window switch leaves behind.
 defaults write app.monitorcontrol.MonitorControl multiKeyboardBrightness -int 2
+# Volume keys adjust the display whose name matches the current audio output (e.g. DELL S2725QC
+# over DisplayPort), wherever the pointer or focus is; volume has no focus option. The default
+# (unset) follows the mouse pointer, so with the pointer on the built-in screen the keys were
+# swallowed and did nothing. Outputs macOS can drive itself (built-in speakers, AirPods) match
+# no display, so their keys stay with macOS. The match is built at launch: restart MonitorControl.
+defaults write app.monitorcontrol.MonitorControl multiKeyboardVolume -int 2
 
 # Apply. Keyboard shortcuts reload without logging out; Dock and Finder restart. Trackpad,
 # input and menu bar settings take effect at the next login.
