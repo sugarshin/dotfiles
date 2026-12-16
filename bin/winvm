@@ -40,7 +40,8 @@ usage: winvm build [--vars NAME] [--skip-update] [--gui] [--keep-on-error]
        winvm new NAME [--profile PROFILE]... [--full] [--headless]
                     clone the newest golden, boot it, apply winvm/profiles/PROFILE.dsc.yaml,
                     and snapshot it as "clean"; --full copies the golden's disk instead of sharing it
-       winvm ls     VMs and goldens, with their age, size and what needs doing
+       winvm ls [--tsv]   VMs and goldens, with their age, size and what needs doing;
+                          --tsv prints only each VM's name, state and age in days, for scripts
        winvm start NAME [--headless]   boot or resume NAME and open its window
        winvm stop NAME [--hard]
        winvm suspend NAME
@@ -482,6 +483,13 @@ cmd_new() {
 cmd_ls() {
   local running current parents="" name state golden kind days note
   running="$(running_vmxs)"
+  if [ "${1:-}" = --tsv ]; then
+    # For the Hammerspoon launcher (config/hammerspoon2/modules/winvm.js)
+    for name in $(vm_names); do
+      printf '%s\t%s\t%s\n' "$name" "$(vm_state "$name" "$running")" "$(age_days "$(vm_dir "$name")")"
+    done
+    return
+  fi
   current="$(current_golden)"
 
   printf '%-16s %-9s %-6s %-28s %4s %6s  %-16s %s\n' VM STATE KIND GOLDEN DAYS SIZE SNAPSHOTS NOTE
@@ -608,7 +616,9 @@ cmd_rm() {
   require_vm "$name"
   [ "${2:-}" = -f ] || confirm "delete $name and its snapshots?"
   [ "$(vm_state "$name")" != running ] || vmrun stop "$(vm_vmx "$name")" hard
-  vmrun deleteVM "$(vm_vmx "$name")"
+  # Best effort: vmrun refuses with "Insufficient permissions" while a Fusion window has the VM open.
+  # rm -rf below is what deletes it.
+  vmrun deleteVM "$(vm_vmx "$name")" >/dev/null 2>&1 || true
   rm -rf "$(vm_dir "$name")"
   note "deleted $name"
 }

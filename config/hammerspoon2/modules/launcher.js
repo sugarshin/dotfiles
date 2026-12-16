@@ -22,6 +22,7 @@ const {
 } = require("./quicklinks");
 const { loadApps } = require("./apps");
 const { openVault } = require("./onepassword");
+const { openWinvm } = require("./winvm");
 
 // Commands with a `hotkey` are also bound to it directly (see init.js).
 const COMMANDS = [
@@ -194,6 +195,14 @@ const COMMANDS = [
     symbol: "key",
     // Shown once the launcher has finished closing.
     run: (w) => hs.timer.doAfter(0, () => openVault(w?.screen ?? hs.mouse.getCurrentScreen())),
+  },
+  {
+    id: "windows-vms",
+    text: "Windows VMs",
+    subText: "Start, suspend, stop or delete a Windows VM, or make one (bin/winvm)",
+    symbol: "pc",
+    // Shown once the launcher has finished closing.
+    run: (w) => hs.timer.doAfter(0, () => openWinvm(w?.screen ?? hs.mouse.getCurrentScreen())),
   },
   {
     id: "reload",
