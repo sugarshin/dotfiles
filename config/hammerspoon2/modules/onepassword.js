@@ -41,7 +41,7 @@ const JQ = "/opt/homebrew/bin/jq";
 const shellQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 
 // Runs op and returns its JSON output after the jq filter. hs.task (as of
-// 1.0.0-beta.9) drops any chunk of output that ends partway through a multi-byte
+// 1.0.0-beta.10) drops any chunk of output that ends partway through a multi-byte
 // UTF-8 character, which garbles a list with Japanese titles, so jq escapes
 // everything to ASCII (and keeps only the fields used here).
 function runOp(args, filter = ".") {

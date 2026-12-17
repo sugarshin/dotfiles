@@ -17,7 +17,6 @@ const {
   switchQuicklinkMode,
   quicklinkStartRow,
   quicklinkRows,
-  promptQuicklink,
   openURLInProfile,
 } = require("./quicklinks");
 const { loadApps } = require("./apps");
@@ -77,7 +76,8 @@ const COMMANDS = [
     id: "center",
     text: "Center",
     symbol: "rectangle.center.inset.filled",
-    run: (w) => withWindow(w, (win) => void win.centerOnScreen()),
+    // Shrinks a window bigger than the screen to fit, as Move Up/Down/Left/Right do.
+    run: (w) => withWindow(w, (win) => void win.centerOnScreen(null, { ensureInBounds: true })),
   },
   {
     id: "reasonable-size",
@@ -286,12 +286,6 @@ launcher.onSelect = (item) => {
   if (!item) return;
   launcher.query = "";
   if (item.kind !== "quicklink") return void actions.get(item.id)?.(launcherTarget);
-  if (item.prompt) {
-    // Once the launcher has finished closing; cancelling goes back to the window
-    // the launcher was opened over.
-    const [target, links, mode] = [launcherTarget, launcherQuicklinks.links, launcherMode];
-    return void hs.timer.doAfter(0, () => promptQuicklink(item, links, mode, () => target?.focus()));
-  }
   if (item.url) return void openURLInProfile(item.url, item.profile);
   // No input and no fallback: reopen once the launcher has finished closing,
   // with the keyword typed in.

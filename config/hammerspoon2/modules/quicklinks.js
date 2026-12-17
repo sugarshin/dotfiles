@@ -25,14 +25,9 @@
 //   hint      optional description of the input, shown before any is typed
 //   fallback  optional URL opened when the row is chosen with no input; without
 //             one, the launcher reopens with the keyword typed in
-//   prompt    optional; true asks for the input in a dialog instead, when the
-//             row is chosen with no input. The launcher can't take text from an
-//             input method such as Japanese (Hammerspoon/Hammerspoon2#616), but
-//             the dialog's ordinary text field can
 
 const { notify, readJSON } = require("./common");
 const { chromeIcon, chromeProfiles, openInChrome } = require("./chrome");
-const { bringHammerspoonToFront } = require("./front");
 
 const QUICKLINKS_FILE = "~/.config/Hammerspoon2/quicklinks.json";
 const QUICKLINK_MODE_KEY = "quicklinks.mode"; // in hs.userdefaults, so it survives reloads
@@ -78,25 +73,20 @@ const fillPlaceholders = (template, input, groups, encode) =>
 
 const quicklinkSubText = (url, mode) => `${quicklinkModeLabel(mode)} · ${url}`;
 
-// The row for a keyword before any input: asks for the input in a dialog, opens
-// the fallback, or else types the keyword into the launcher. Its id is per
-// keyword, so the row found by searching and the one offered for the typed
-// keyword are the same row.
+// The row for a keyword before any input: opens the fallback, or else types the
+// keyword into the launcher. Its id is per keyword, so the row found by
+// searching and the one offered for the typed keyword are the same row.
 function quicklinkStartRow(link, mode) {
-  const usesFallback = link.fallback && !link.prompt;
   return {
     id: `quicklink:${link.keyword}`,
     kind: "quicklink",
     text: link.name,
-    subText: usesFallback
+    subText: link.fallback
       ? quicklinkSubText(link.fallback, mode)
       : `${quicklinkModeLabel(mode)} · ${link.keyword} <${link.hint ?? "input"}>`,
     image: chromeIcon,
-    url: usesFallback ? link.fallback : null,
+    url: link.fallback ?? null,
     profile: mode?.profile ?? null,
-    keyword: link.keyword,
-    hint: link.hint ?? "",
-    prompt: Boolean(link.prompt),
     prefill: `${link.keyword} `,
     textLower: link.name.toLowerCase(),
     haystack: `${link.name} ${link.keyword} ${link.hint ?? ""}`.toLowerCase(),
@@ -139,25 +129,6 @@ function quicklinkRows(query, links, mode) {
   ];
 }
 
-// Asks for the input of a start row's keyword and opens the URL it makes, as if
-// "<keyword> <input>" had been typed in the launcher. onCancel runs when the
-// dialog is cancelled or left empty.
-async function promptQuicklink(row, links, mode, onCancel) {
-  await bringHammerspoonToFront();
-  hs.ui
-    .textPrompt(row.text)
-    .informativeText([row.hint, `Opens in ${quicklinkModeLabel(mode)}`].filter(Boolean).join("\n"))
-    .buttons(["Open", "Cancel"])
-    .onButton((button, text) => {
-      const input = text.trim();
-      if (button !== 0 || !input) return void onCancel?.();
-      const target = quicklinkRows(`${row.keyword} ${input}`, links, mode).find((r) => r.url);
-      if (target) openURLInProfile(target.url, target.profile);
-      else notify(`${row.text}: ${row.hint || "入力の形が違います"}`);
-    })
-    .show();
-}
-
 // Opens the URL in the Chrome profile with the given name, or in the default
 // browser when there's no profile or it can't be found.
 function openURLInProfile(url, profileName) {
@@ -176,6 +147,5 @@ module.exports = {
   switchQuicklinkMode,
   quicklinkStartRow,
   quicklinkRows,
-  promptQuicklink,
   openURLInProfile,
 };
