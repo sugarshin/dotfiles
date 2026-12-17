@@ -164,6 +164,8 @@ cask "arc"
 cask "bettertouchtool"
 # Web browser focusing on privacy
 cask "brave-browser"
+# OpenAI's official ChatGPT desktop app
+cask "chatgpt"
 # Anthropic's official Claude AI desktop app
 cask "claude"
 # Anthropic's AI agent desktop app
