@@ -132,6 +132,8 @@ brew "typescript"
 brew "typescript-language-server"
 # Extremely fast Python package installer and resolver, written in Rust
 brew "uv"
+# On-device audio transcription using Speech.framework
+brew "yap"
 # Blazing fast terminal file manager written in Rust, based on async I/O
 brew "yazi"
 # Programming language designed for robustness, optimality, and clarity
@@ -197,6 +199,8 @@ cask "gcloud-cli"
 cask "ghostty"
 # Web browser
 cask "google-chrome"
+# Japanese input software
+cask "google-japanese-ime"
 # Desktop automation, scripted in JavaScript
 cask "hammerspoon/tap/hammerspoon2", trusted: true
 # iOS Sideloading Companion
