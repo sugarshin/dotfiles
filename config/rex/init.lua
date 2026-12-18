@@ -76,3 +76,30 @@ rex.bind("ctrl+shift+k", "scroll_or_pass_key", { key = "ctrl+shift+k", lines = -
 -- Ctrl+Shift+d/u: scroll the pane down / up by half a page
 rex.bind("ctrl+shift+d", "scroll_or_pass_key", { key = "ctrl+shift+d", pages = 0.5 })
 rex.bind("ctrl+shift+u", "scroll_or_pass_key", { key = "ctrl+shift+u", pages = -0.5 })
+
+-- Ctrl+h/j/k/l: arrow keys in Claude Code, unchanged everywhere else (zsh, nvim,
+-- ...). Claude Code can't do this itself: it has no cursor-movement action to
+-- bind, and it reserves ctrl+h. Karabiner does the same outside terminal apps.
+local function in_claude_code(ctx)
+  local ok, res = pcall(rex.block.call, "com.superlogical.terminal", "process",
+    { block_id = ctx.block_id })
+  return ok and type(res) == "table" and type(res.foreground) == "table"
+    and res.foreground.name == "claude"
+end
+
+rex.action{
+  name = "arrow_in_claude_code",
+  title = "Send Arrow Key to Claude Code",
+  description = "Sends an arrow key to Claude Code, or the original key to any other app.",
+  category = "Pane",
+  args = { key = "string", arrow = "string" },
+  repeats = true,
+  run = function(ctx, args)
+    rex.client.queue("pane.send_key", { key = in_claude_code(ctx) and args.arrow or args.key })
+  end,
+}
+
+rex.bind("ctrl+h", "arrow_in_claude_code", { key = "ctrl+h", arrow = "left" })
+rex.bind("ctrl+j", "arrow_in_claude_code", { key = "ctrl+j", arrow = "down" })
+rex.bind("ctrl+k", "arrow_in_claude_code", { key = "ctrl+k", arrow = "up" })
+rex.bind("ctrl+l", "arrow_in_claude_code", { key = "ctrl+l", arrow = "right" })
