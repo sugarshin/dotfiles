@@ -229,6 +229,8 @@ cask "react-native-debugger"
 cask "rex-app"
 # Web browser
 cask "safari-technology-preview"
+# Mesh VPN based on WireGuard
+cask "tailscale-app"
 # Terminal-based web browser
 cask "terminal-browser"
 # Web browser
