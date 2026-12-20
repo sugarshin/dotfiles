@@ -162,6 +162,8 @@ cask "antigravity"
 cask "appcleaner"
 # Chromium based browser
 cask "arc"
+# Integrated CAD, CAM, CAE, and PCB software
+cask "autodesk-fusion"
 # Tool to customise input devices and automate computer systems
 cask "bettertouchtool"
 # Web browser focusing on privacy
