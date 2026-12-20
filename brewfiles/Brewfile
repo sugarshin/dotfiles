@@ -164,8 +164,6 @@ cask "appcleaner"
 cask "arc"
 # Integrated CAD, CAM, CAE, and PCB software
 cask "autodesk-fusion"
-# Tool to customise input devices and automate computer systems
-cask "bettertouchtool"
 # Web browser focusing on privacy
 cask "brave-browser"
 # OpenAI's official ChatGPT desktop app
