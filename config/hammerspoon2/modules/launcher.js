@@ -21,6 +21,7 @@ const {
 } = require("./quicklinks");
 const { loadApps } = require("./apps");
 const { openVault } = require("./onepassword");
+const { openClipboard, toggleClipboardPause, ignoreNextCopy } = require("./clipboard");
 const { openWinvm } = require("./winvm");
 
 // Commands with a `hotkey` are also bound to it directly (see init.js).
@@ -195,6 +196,28 @@ const COMMANDS = [
     symbol: "key",
     // Shown once the launcher has finished closing.
     run: (w) => hs.timer.doAfter(0, () => openVault(w?.screen ?? hs.mouse.getCurrentScreen())),
+  },
+  {
+    id: "clipboard-history",
+    text: "Clipboard History",
+    hotkey: [MOD, "v"],
+    symbol: "doc.on.clipboard",
+    // Shown once the launcher has finished closing.
+    run: (w) => hs.timer.doAfter(0, () => openClipboard(w?.screen ?? hs.mouse.getCurrentScreen())),
+  },
+  {
+    id: "clipboard-pause",
+    text: "Clipboard: Pause / Resume Recording",
+    subText: "Stop or restart keeping copies in Clipboard History",
+    symbol: "pause.circle",
+    run: () => toggleClipboardPause(),
+  },
+  {
+    id: "clipboard-ignore-next",
+    text: "Clipboard: Ignore Next Copy",
+    subText: "Don't keep the next copy in Clipboard History",
+    symbol: "eye.slash",
+    run: () => ignoreNextCopy(),
   },
   {
     id: "windows-vms",
