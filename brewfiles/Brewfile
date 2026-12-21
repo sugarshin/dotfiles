@@ -209,8 +209,6 @@ cask "iloader"
 cask "karabiner-elements"
 # End-to-end encryption software
 cask "keybase"
-# Clipboard manager
-cask "maccy"
 # Tool to control external monitor brightness & volume
 cask "monitorcontrol"
 # Interactive terminal coding agent
