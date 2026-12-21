@@ -9,8 +9,8 @@
 // API reference: https://www.hammerspoon.org/2 (or run hs.docs.show() in the console).
 //
 // macOS 15+ refuses global hotkeys whose only modifiers are Option or
-// Option+Shift, so every binding here includes Ctrl, and Option+Space reaches
-// the launcher only because Karabiner rewrites it to F19.
+// Option+Shift, so every binding here includes Ctrl or Cmd, and Option+Space
+// reaches the launcher only because Karabiner rewrites it to F19.
 
 const { MOD_CMD } = require("./modules/common");
 const { COMMANDS, openLauncher } = require("./modules/launcher");

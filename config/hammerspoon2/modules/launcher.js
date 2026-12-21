@@ -200,7 +200,7 @@ const COMMANDS = [
   {
     id: "clipboard-history",
     text: "Clipboard History",
-    hotkey: [MOD, "v"],
+    hotkey: [["cmd", "shift"], "v"],
     symbol: "doc.on.clipboard",
     // Shown once the launcher has finished closing.
     run: (w) => hs.timer.doAfter(0, () => openClipboard(w?.screen ?? hs.mouse.getCurrentScreen())),
@@ -236,7 +236,7 @@ const COMMANDS = [
   },
 ];
 
-const MOD_LABELS = { ctrl: "Ctrl", alt: "Option", cmd: "Cmd" };
+const MOD_LABELS = { ctrl: "Ctrl", alt: "Option", cmd: "Cmd", shift: "Shift" };
 const KEY_LABELS = { left: "←", right: "→", return: "Return" };
 const hotkeyLabel = ([mods, key]) =>
   [...mods.map((m) => MOD_LABELS[m]), KEY_LABELS[key] ?? key.toUpperCase()].join("+");
