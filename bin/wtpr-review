@@ -8,7 +8,7 @@
 #   2. create (or reuse) a worktree for it via `wtp add`
 #   3. open a terminal entry rooted at that worktree, named "PR #<n> <title>",
 #      running the review command
-#      (default: claude --model claude-sonnet-5-5 --effort high "/review-pr <url>")
+#      (default: claude --model sonnet --effort high "/review-pr <url>")
 #
 # The entry is a Rex session or a cmux workspace (--terminal; by default the one
 # this runs inside). Each PR therefore shows up as its own entry in the sidebar,
@@ -31,7 +31,7 @@ SORT="updated"
 ORDER="asc"
 EXTRA_QUERY=""
 COMMAND_TPL=""
-MODEL="claude-sonnet-5-5"
+MODEL="sonnet"
 EFFORT="high"
 CLAUDE_ARGS=""
 REMOTE_CONTROL=0
@@ -61,7 +61,7 @@ options:
                           (default: claude --model <model> --effort <level>
                                     "/review-pr {{url}}")
       --model <model>     model for the default claude command
-                          (default: claude-sonnet-5-5)
+                          (default: sonnet)
       --effort <level>    effort for the default claude command:
                           low|medium|high|xhigh|max (default: high)
       --claude-args <str> extra args for the default claude command
